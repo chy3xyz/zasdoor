@@ -6,6 +6,7 @@ const zmodu = @import("zmodu");
 const persist = @import("persistence.zig");
 const iam_svc_mod = @import("../iam/service.zig");
 const event_svc_mod = @import("../eventstore/service.zig");
+const command_bus_mod = @import("../eventstore/command.zig");
 const password_hash = @import("../../services/password_hash.zig");
 
 pub const UserRow = persist.UserRow;
@@ -376,8 +377,9 @@ pub const UserService = struct {
         if (self.event_svc) |svc| {
             var buf: [64]u8 = undefined;
             const id = std.fmt.bufPrint(&buf, "{d}", .{aggregate_id}) catch return;
-            _ = svc.append(tenant_id, "user", id, 0, event_type, payload, actor_id) catch {
-                std.log.warn("[user] event append failed ({s}) for user {d}", .{ event_type, aggregate_id });
+            var bus = command_bus_mod.CommandBus{};
+            _ = bus.dispatch(svc, tenant_id, "user", id, event_type, payload, actor_id) catch {
+                std.log.warn("[user] event dispatch failed ({s}) for user {d}", .{ event_type, aggregate_id });
             };
         }
     }

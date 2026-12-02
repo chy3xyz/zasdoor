@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - 2026-10-18
 
+### Added
+
+- **HA / shared infrastructure**: database-backed shared rate limiter
+  (`services/rate_limit_db.zig`) mounted globally; cross-instance buckets with
+  fail-closed semantics and a purge job. No Redis dependency required.
+- **Event sourcing deepening**: CommandBus with OCC + retry is now used by
+  UserService domain writes; a materialized user snapshot projection is
+  maintained and replayed at startup.
+- **Ecosystem**: generated-style TypeScript SDK under `sdk/typescript/`
+  (typed client, envelope handling, all major API groups), plus Docker
+  Compose and Kubernetes manifests under `deploy/`.
 ### Changed
 
 - **Upstream dependency upgrade**: zmodu v0.43.8 -> v0.43.11 and zent

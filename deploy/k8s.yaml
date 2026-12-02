@@ -1,0 +1,60 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: zasdoor
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: zasdoor-secrets
+  namespace: zasdoor
+type: Opaque
+stringData:
+  jwt-secret: "REPLACE_ME"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zasdoor
+  namespace: zasdoor
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: zasdoor }
+  template:
+    metadata:
+      labels: { app: zasdoor }
+    spec:
+      containers:
+      - name: zasdoor
+        image: chy3xyz/zasdoor:0.5.0
+        ports:
+        - containerPort: 8000
+        env:
+        - name: ZASDOOR_ENV
+          value: production
+        - name: ZASDOOR_JWT_SECRET
+          valueFrom:
+            secretKeyRef: { name: zasdoor-secrets, key: jwt-secret }
+        - name: ZASDOOR_DB_DRIVER
+          value: postgres
+        - name: ZASDOOR_PG_CONNINFO
+          valueFrom:
+            secretKeyRef: { name: zasdoor-secrets, key: pg-conninfo }
+        readinessProbe:
+          httpGet: { path: /api/v1/health/ready, port: 8000 }
+          initialDelaySeconds: 5
+        livenessProbe:
+          httpGet: { path: /health/live, port: 8000 }
+          initialDelaySeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: zasdoor
+  namespace: zasdoor
+spec:
+  selector: { app: zasdoor }
+  ports:
+  - port: 80
+    targetPort: 8000

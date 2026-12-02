@@ -25,6 +25,7 @@ const metrics_mod = @import("middleware/metrics.zig");
 const authorize_mw = @import("middleware/authorize.zig");
 const mail = @import("services/mail.zig");
 const cache_svc = @import("services/cache.zig");
+const rate_limit_db = @import("services/rate_limit_db.zig");
 const jobs = @import("jobs.zig");
 const scheduled = @import("scheduled.zig");
 const user = @import("modules/user/root.zig");
@@ -266,8 +267,18 @@ pub fn main(init: std.process.Init) !void {
         .name = "users_activity",
         .run = eventstore.user_projection.project,
     };
-    var event_svc = eventstore.service.EventService.init(allocator, io, &event_store, &.{user_projection});
+    const user_snapshot = eventstore.service.Projection{
+        .name = eventstore.user_snapshot.projection_name,
+        .run = eventstore.user_snapshot.project,
+    };
+    var event_svc = eventstore.service.EventService.init(allocator, io, &event_store, .{ user_projection, user_snapshot });
+    var command_bus = eventstore.command.CommandBus{};
+    _ = &command_bus;
+    // Rebuild the user snapshot read model from the event stream at startup.
+    const snapshot = eventstore.user_snapshot.replayAll(&event_store, allocator) catch null;
+    if (snapshot) |blob| allocator.free(blob);
     var authz_store = authz.persistence.AuthzStore.init(allocator, store_env.client);
+    var rate_limit_store = rate_limit_db.Store.init(allocator, store_env.client);
     var authz_svc = authz.service.AuthzService.initWithStore(allocator, &iam_svc, &authz_store);
     authorize_mw.install(&authz_svc);
     ProjectionCtx.svc = &event_svc;
@@ -444,6 +455,7 @@ pub fn main(init: std.process.Init) !void {
     defer access_log.deinit();
     var metrics = metrics_mod.Metrics.init(io);
     try server.addMiddleware(zmodu.http.tracingMiddleware());
+    try server.addMiddleware(rate_limit_db.shared("global", &rate_limit_store, 600, 60));
     try server.addMiddleware(metrics.middleware());
     try server.addMiddleware(try sec_headers.securityHeaders());
     try server.addMiddleware(access_log.middleware());

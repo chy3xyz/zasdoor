@@ -1,0 +1,24 @@
+# Zasdoor — single-binary IAM with SQLite (scale up by setting ZASDOOR_DB_DRIVER=postgres).
+services:
+  zasdoor:
+    image: chy3xyz/zasdoor:0.5.0
+    container_name: zasdoor
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      ZASDOOR_ENV: production
+      ZASDOOR_JWT_SECRET: "${ZASDOOR_JWT_SECRET:?set ZASDOOR_JWT_SECRET}"
+      ZASDOOR_DB_DRIVER: sqlite
+      ZASDOOR_SQLITE_PATH: /data/zasdoor.db
+      ZASDOOR_APP_HOST: "${ZASDOOR_APP_HOST:-http://localhost:3001}"
+      ZASDOOR_PASSWORD_ARGON2ID: "true"
+    volumes:
+      - zasdoor-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/health/live"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  zasdoor-data: {}
