@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - 2026-10-18
 
+### Changed
+
+- **Upstream dependency upgrade**: zmodu v0.43.8 -> v0.43.11 and zent
+  v0.97.3 -> v0.97.6; project toolchain/CI/Docker now pin Zig 0.17.1
+  (zmodu v0.43.10 requirement; macOS arm64 SafeAllocator deadlock fix).
+  No API break for existing callers. zent v0.97.5/6 add Query.Modify/Scan/
+  Aggregate and fix wide-struct comptime quotas.
+
 ### Added
 
 - **SAML login loop**: PEM pin parsing + RSA-SHA256 SignedInfo verification,

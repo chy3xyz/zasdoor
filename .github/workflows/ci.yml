@@ -15,7 +15,7 @@ jobs:
       # build fetches them itself — no sibling checkout layout needed.
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
       - name: Zig format check
         run: zig fmt --check src/ build.zig
       - name: Zig build + tests

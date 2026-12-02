@@ -6,7 +6,7 @@
 # build.zig.zon (.url deps), so the build fetches them itself.
 
 # ── Stage 1: build the Zig backend ─────────────────────────────────────────
-FROM ziglang/zig:0.17.0 AS backend-build
+FROM ziglang/zig:0.17.1 AS backend-build
 WORKDIR /build
 COPY . .
 RUN zig build -Doptimize=ReleaseSafe
