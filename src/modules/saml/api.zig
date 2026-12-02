@@ -171,6 +171,12 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 ctx.status_code = 400;
                 return;
             };
+            // Verify each Reference digest over the canonicalized element
+            // (with the enveloped Signature removed) before trusting any facts.
+            dsig.verifyReferences(self.svc.allocator, doc.root) catch {
+                ctx.status_code = 400;
+                return;
+            };
 
             // Consume the single-use login state (RelayState = request id).
             if (relay) |state| {
@@ -199,6 +205,11 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 return;
             };
             defer facts.deinit(self.svc.allocator);
+            // Issuer / Audience / Recipient / time window / InResponseTo.
+            self.svc.validateAssertion(&facts, doc.root, &cfg, zmodu.time.wallClockSeconds(self.svc.io), relay) catch {
+                ctx.status_code = 400;
+                return;
+            };
 
             // Resolve a local user by cached email (linking by NameID will be
             // added with full attribute mapping). Fail closed when absent.

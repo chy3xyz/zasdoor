@@ -173,3 +173,109 @@ pub fn verifySignature(
     }
     return last orelse error.InvalidSignature;
 }
+
+pub const ReferenceError = VerifyError || error{
+    ReferenceNotFound,
+    DigestMismatch,
+    UnsupportedReference,
+};
+
+fn findById(node: *const xml.Node, id: []const u8) ?*const xml.Node {
+    if (node.id) |v| if (std.mem.eql(u8, v, id)) return node;
+    for (node.children) |child| switch (child) {
+        .element => |n| if (findById(n, id)) |found| return found,
+        else => {},
+    };
+    return null;
+}
+
+/// Clone a node's subtree, dropping direct-child ds:Signature elements
+/// (enveloped-signature transform). Namespace declarations are preserved.
+fn cloneWithoutSignature(a: std.mem.Allocator, src: *const xml.Node) !*xml.Node {
+    const node = try a.create(xml.Node);
+    node.* = .{
+        .ns = src.ns,
+        .local = src.local,
+        .prefix = src.prefix,
+        .attrs = try a.dupe(xml.Attr, src.attrs),
+        .ns_decls = try a.dupe(xml.NsDecl, src.ns_decls),
+        .parent = null,
+        .children = &.{},
+        .id = src.id,
+    };
+    var kids = std.ArrayList(xml.Child).empty;
+    errdefer kids.deinit(a);
+    for (src.children) |child| switch (child) {
+        .text => |t| try kids.append(a, .{ .text = t }),
+        .element => |n| {
+            if (std.mem.eql(u8, n.local, "Signature") and std.mem.eql(u8, n.ns, "http://www.w3.org/2000/09/xmldsig#")) continue;
+            const sub = try cloneWithoutSignature(a, n);
+            sub.parent = node;
+            try kids.append(a, .{ .element = sub });
+        },
+    };
+    node.children = try kids.toOwnedSlice(a);
+    return node;
+}
+
+/// Verify every Reference in SignedInfo: resolve URI="#id", apply the
+/// enveloped-signature transform + exclusive c14n, SHA-256, and compare with
+/// DigestValue. Must be called after verifySignature established that
+/// SignedInfo was signed by a pinned key.
+pub fn verifyReferences(a: std.mem.Allocator, doc: *const xml.Node) ReferenceError!void {
+    const sigs = std.ArrayList(*const xml.Node).empty;
+    var list = sigs;
+    defer list.deinit(a);
+    try findAllSignatures(doc, &list, a);
+    if (list.items.len != 1) return error.MultipleSignatures;
+    const signed_info = childElement(list.items[0], "SignedInfo") orelse return error.MalformedSignature;
+
+    for (signed_info.children) |child| {
+        const ref = switch (child) {
+            .element => |n| n,
+            else => continue,
+        };
+        if (!std.mem.eql(u8, ref.local, "Reference")) continue;
+        const uri = attr(ref, "URI") orelse return error.UnsupportedReference;
+        if (!std.mem.startsWith(u8, uri, "#") or uri.len < 2) return error.UnsupportedReference;
+        const target = findById(doc, uri[1..]) orelse return error.ReferenceNotFound;
+
+        // Reject non-enveloped transform lists we do not support: only the
+        // enveloped-signature transform is allowed before c14n.
+        const transforms = childElement(ref, "Transforms");
+        if (transforms) |ts| {
+            for (ts.children) |tc| {
+                const t = switch (tc) {
+                    .element => |n| n,
+                    else => continue,
+                };
+                const alg = attr(t, "Algorithm") orelse return error.UnsupportedTransform;
+                if (!std.mem.eql(u8, alg, "http://www.w3.org/2000/09/xmldsig#enveloped-signature") and
+                    !canonicalizationAllowed(alg)) return error.UnsupportedTransform;
+            }
+        }
+
+        const digest_m = childElement(ref, "DigestMethod") orelse return error.MalformedSignature;
+        if (!digestAllowed(attr(digest_m, "Algorithm") orelse return error.MalformedSignature)) return error.UnsupportedAlgorithm;
+        const digest_value = childElement(ref, "DigestValue") orelse return error.MalformedSignature;
+        const expected_b64 = try textOf(a, digest_value);
+        defer a.free(expected_b64);
+        const dec = std.base64.standard.Decoder;
+        const expected_len = dec.calcSizeForSlice(expected_b64) catch return error.MalformedSignature;
+        if (expected_len != 32) return error.MalformedSignature;
+        var expected: [32]u8 = undefined;
+        dec.decode(&expected, expected_b64) catch return error.MalformedSignature;
+
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        const aa = arena.allocator();
+        const clone = try cloneWithoutSignature(aa, target);
+        var inherited = std.ArrayList(xml.NsDecl).empty;
+        defer inherited.deinit(aa);
+        xml.inheritedNamespaces(aa, target, null, &inherited) catch return error.OutOfMemory;
+        const canon = c14n.canonicalize(aa, clone, inherited.items, .{}) catch return error.Unexpected;
+        var actual: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(canon, &actual, .{});
+        if (!std.crypto.timing_safe.eql([32]u8, expected, actual)) return error.DigestMismatch;
+    }
+}

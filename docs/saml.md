@@ -31,11 +31,16 @@ parses the Response, verifies SignedInfo against pinned certs, consumes the
 one-time state, extracts assertion facts and issues a one-time ticket;
 `POST /api/v1/auth/saml/exchange` consumes that ticket and mints the normal JWT.
 
-**Remaining limitation**: the Reference/DigestValue check is not yet performed,
-so signed-info authenticity is established but assertion-body tampering within
-a valid SignedInfo is not independently detected. Do not use against untrusted
-IdPs until digest verification lands. Audience/Recipient/conditions checks and
-full W3C C14N conformance are also still pending (design sections 4.3/5.5).
+**Completed**: Reference/DigestValue verification now canonicalizes each
+referenced element (with the enveloped Signature removed) and compares SHA-256
+against DigestValue. Assertion conditions are validated: Issuer == configured
+IdP entity id, AudienceRestriction contains the SP entity id, bearer SubjectConfirmation
+with Recipient/time-window/InResponseTo checks, and Assertion Conditions
+NotBefore/NotOnOrAfter with a 60s clock skew.
+
+**Remaining**: full W3C C14N conformance corpus and comment-preserving c14n
+(the parser deliberately discards comments); SCIM/LDAP and Instance layer are
+out of scope for this module.
 
 ---
 

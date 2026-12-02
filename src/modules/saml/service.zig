@@ -105,6 +105,7 @@ pub const SamlService = struct {
     }
 
     pub const Assertion = struct {
+        assertion_id: []const u8 = "",
         name_id: []const u8,
         name_id_format: []const u8,
         issuer: []const u8,
@@ -117,6 +118,7 @@ pub const SamlService = struct {
             a.free(self.issuer);
             if (self.email.len > 0) a.free(self.email);
             if (self.name.len > 0) a.free(self.name);
+            if (self.assertion_id.len > 0) a.free(self.assertion_id);
         }
     };
 
@@ -135,6 +137,7 @@ pub const SamlService = struct {
         if (name_id.len == 0 or name_id.len > 512) return error.InvalidNameId;
 
         var result = Assertion{
+            .assertion_id = if (assertion.id) |v| try self.allocator.dupe(u8, v) else "",
             .name_id = try self.allocator.dupe(u8, name_id),
             .name_id_format = try self.allocator.dupe(u8, fmt),
             .issuer = try self.allocator.dupe(u8, issuer_text),
@@ -184,6 +187,95 @@ fn nodeText(a: std.mem.Allocator, node: *const xml.Node) ![]u8 {
     return out.toOwnedSlice(a);
 }
 
+/// Validate SAML assertion conditions against the local SP configuration and
+/// the in-flight AuthnRequest. All comparisons are fail-closed.
+pub fn validateAssertion(
+    self: *SamlService,
+    assertion: *const SamlService.Assertion,
+    doc: *xml.Node,
+    cfg: *const config.SamlConfig,
+    now: i64,
+    expected_in_response_to: ?[]const u8,
+) !void {
+    if (assertion.assertion_id.len == 0 or assertion.assertion_id.len > 255) return error.AssertionInvalid;
+    const node = findDescendant(doc, "Assertion") orelse return error.AssertionInvalid;
+    // Issuer must match the configured IdP entity id.
+    if (!std.mem.eql(u8, assertion.issuer, cfg.idp_entity_id)) return error.AssertionInvalid;
+    // AudienceRestriction must include our SP entity id.
+    var audience_ok = false;
+    if (findDescendant(node, "AudienceRestriction")) |ar| {
+        for (ar.children) |child| switch (child) {
+            .element => |n| {
+                if (std.mem.eql(u8, n.local, "Audience")) {
+                    const aud = try nodeText(self.allocator, n);
+                    defer self.allocator.free(aud);
+                    if (std.mem.eql(u8, aud, cfg.sp_entity_id)) audience_ok = true;
+                }
+            },
+            else => {},
+        };
+    }
+    if (!audience_ok) return error.AssertionInvalid;
+    // NotBefore / NotOnOrAfter on Conditions with a small clock skew.
+    if (findDescendant(node, "Conditions")) |c| {
+        const skew: i64 = 60;
+        if (attrValue(c, "NotBefore")) |v| {
+            const t = parseIso(v) catch return error.AssertionInvalid;
+            if (now + skew < t) return error.AssertionInvalid;
+        }
+        if (attrValue(c, "NotOnOrAfter")) |v| {
+            const t = parseIso(v) catch return error.AssertionInvalid;
+            if (now - skew >= t) return error.AssertionInvalid;
+        }
+    }
+    // SubjectConfirmationData: Recipient, InResponseTo and bearer confirmation.
+    if (findDescendant(node, "SubjectConfirmation")) |sc| {
+        const method = attrValue(sc, "Method") orelse "";
+        if (!std.mem.eql(u8, method, "urn:oasis:names:tc:SAML:2.0:cm:bearer")) return error.AssertionInvalid;
+        if (findDescendant(sc, "SubjectConfirmationData")) |scd| {
+            if (attrValue(scd, "Recipient")) |v| {
+                const expected = try std.fmt.allocPrint(self.allocator, "{s}/saml/1/acs", .{cfg.sp_entity_id});
+                defer self.allocator.free(expected);
+                // Accept either configured SP entity id or app_host as Recipient.
+                if (!std.mem.eql(u8, v, expected) and !std.mem.eql(u8, v, self.app_host)) return error.AssertionInvalid;
+            }
+            if (expected_in_response_to) |want| {
+                const got = attrValue(scd, "InResponseTo") orelse return error.AssertionInvalid;
+                if (!std.mem.eql(u8, got, want)) return error.AssertionInvalid;
+            }
+            if (attrValue(scd, "NotOnOrAfter")) |v| {
+                const t = parseIso(v) catch return error.AssertionInvalid;
+                if (now - 60 >= t) return error.AssertionInvalid;
+            }
+        }
+    }
+}
+
+/// Minimal ISO-8601 UTC timestamp parser (seconds precision, Z suffix).
+fn parseIso(s: []const u8) !i64 {
+    if (s.len < 20 or s[4] != '-' or s[7] != '-' or s[10] != 'T' or s[s.len - 1] != 'Z') return error.InvalidTimestamp;
+    const year = try std.fmt.parseInt(i64, s[0..4], 10);
+    const month = try std.fmt.parseInt(u8, s[5..7], 10);
+    const day = try std.fmt.parseInt(u8, s[8..10], 10);
+    const hour = try std.fmt.parseInt(u8, s[11..13], 10);
+    const minute = try std.fmt.parseInt(u8, s[14..16], 10);
+    const second = try std.fmt.parseInt(u8, s[17..19], 10);
+    const days = std.time.epoch.EpochDay{ .day = @intCast(daysFromCivil(year, month, day)) };
+    const secs: u64 = days.day * 86400 + @as(u64, hour) * 3600 + @as(u64, minute) * 60 + @as(u64, second);
+    return @intCast(secs);
+}
+
+fn daysFromCivil(year: i64, month: u8, day: u8) i64 {
+    var y = year;
+    if (month <= 2) y -= 1;
+    const era = @divFloor(y, 400);
+    const yoe = y - era * 400;
+    const mp: i64 = @as(i64, month) + (if (month > 2) @as(i64, -3) else @as(i64, 9));
+    const doy = @divFloor(153 * mp + 2, 5) + day - 1;
+    const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
+    return era * 146097 + doe - 719468;
+}
+
 fn findDescendant(root: *xml.Node, local: []const u8) ?*xml.Node {
     if (std.mem.eql(u8, root.local, local)) return root;
     for (root.children) |child| {
@@ -194,6 +286,31 @@ fn findDescendant(root: *xml.Node, local: []const u8) ?*xml.Node {
         if (findDescendant(node, local)) |found| return found;
     }
     return null;
+}
+
+test "saml: assertion conditions reject wrong issuer" {
+    const a = std.testing.allocator;
+    var store = persist.SamlStore.init(a, undefined);
+    var svc = SamlService.init(a, std.testing.io, &store, "http://localhost:3001", "http://localhost:3001");
+    const xml_text =
+        "<samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\">" ++
+        "<saml:Assertion ID=\"_a1\"><saml:Issuer>https://evil.example</saml:Issuer>" ++
+        "<saml:Subject><saml:NameID Format=\"urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress\">u@e.com</saml:NameID>" ++
+        "<saml:SubjectConfirmation Method=\"urn:oasis:names:tc:SAML:2.0:cm:bearer\"><saml:SubjectConfirmationData Recipient=\"http://localhost:3001/saml/1/acs\"/></saml:SubjectConfirmation>" ++
+        "</saml:Subject></saml:Assertion></samlp:Response>";
+    var doc = xml.parse(a, xml_text, .{}) catch return error.InvalidXml;
+    defer doc.deinit();
+    var cfg = config.SamlConfig{
+        .arena = std.heap.ArenaAllocator.init(a),
+        .sso_url = "https://idp.example/sso",
+        .idp_entity_id = "https://idp.example",
+        .sp_entity_id = "http://localhost:3001",
+        .pinned_certs = &.{},
+    };
+    defer cfg.deinit();
+    var facts = svc.extractAssertion(doc.root, &cfg) catch return error.ExtractFailed;
+    defer facts.deinit(a);
+    try std.testing.expectError(error.AssertionInvalid, validateAssertion(&svc, &facts, doc.root, &cfg, 1760000000, null));
 }
 
 test "saml: AuthnRequest is valid XML with expected attributes" {

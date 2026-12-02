@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SAML assertion hardening**: Reference/DigestValue verification (exclusive
+  c14n of the signed element with enveloped Signature removed) and assertion
+  condition validation (Issuer, Audience, Recipient, bearer confirmation,
+  InResponseTo, NotBefore/NotOnOrAfter with 60s skew). ACS only issues a
+  ticket after both signature and digest checks pass.
+### Added
+
 - **HA / shared infrastructure**: database-backed shared rate limiter
   (`services/rate_limit_db.zig`) mounted globally; cross-instance buckets with
   fail-closed semantics and a purge job. No Redis dependency required.
