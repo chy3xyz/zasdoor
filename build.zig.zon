@@ -4,13 +4,13 @@
     .fingerprint = 0x30f9dca48906a2c,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        // Upstream: w4_proj/zig_ws/{zent,zmodu} · zasdoor/zasdoor under w4_proj/dev_machine
+        // Upstream via git tags (tarball-independent); zasdoor/zasdoor under w4_proj/dev_machine
         .zent = .{
-            .url = "https://github.com/chy3xyz/zent/archive/refs/tags/v0.97.6.tar.gz",
+            .url = "git+https://github.com/chy3xyz/zent.git#v0.97.6",
             .hash = "zent-0.97.6-oiur-_r8MwBE01274g2uZ8cpLT0sjrvKXgpFA8w4Fxz7",
         },
         .zmodu = .{
-            .url = "https://github.com/chy3xyz/zmodu/archive/refs/tags/v0.43.11.tar.gz",
+            .url = "git+https://github.com/chy3xyz/zmodu.git#v0.43.11",
             .hash = "zmodu-0.43.11-gBUSK1XytwDRVFuCZrCyAwGGwpH9vdsJ6w7f02DBL_hA",
         },
     },

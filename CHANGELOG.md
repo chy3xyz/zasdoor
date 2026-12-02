@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   v0.97.3 -> v0.97.6; project toolchain/CI/Docker now pin Zig 0.17.1
   (zmodu v0.43.10 requirement; macOS arm64 SafeAllocator deadlock fix).
   No API break for existing callers. zent v0.97.5/6 add Query.Modify/Scan/
-  Aggregate and fix wide-struct comptime quotas.
+  Aggregate and fix wide-struct comptime quotas. Dependencies are now
+  pinned with `git+https` tag URLs (content hashes unchanged).
 
 ### Added
 
