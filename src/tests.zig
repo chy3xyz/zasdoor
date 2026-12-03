@@ -25,6 +25,7 @@ const web3 = @import("modules/web3/root.zig");
 const agent = @import("modules/agent/root.zig");
 const orgstruct = @import("modules/orgstruct/root.zig");
 const saml = @import("modules/saml/root.zig");
+const scim = @import("modules/scim/root.zig");
 const rate_limit_db = @import("services/rate_limit_db.zig");
 const cache_svc = @import("services/cache.zig");
 const mail = @import("services/mail.zig");
@@ -86,6 +87,7 @@ fn openMemory(allocator: std.mem.Allocator) !db_mod.StoreEnv(schema.infos, .{
 // SAML P0 spike (XML parser + exclusive c14n) is a standalone test root.
 comptime {
     _ = saml;
+    _ = scim;
 }
 
 test "health: zmodu + zent importable together" {

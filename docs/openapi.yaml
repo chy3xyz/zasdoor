@@ -8198,4 +8198,47 @@ paths:
       responses:
         '200': {description: Login succeeded, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
         '400': {$ref: '#/components/responses/BadRequest'}
+  /scim/v2/Users:
+    get:
+      tags: [SCIM]
+      summary: Query a SCIM user by userName (requires filter)
+      operationId: GET_scim_v2_Users
+      security: []
+      responses:
+        '200': {description: SCIM ListResponse, content: {application/scim+json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    post:
+      tags: [SCIM]
+      summary: Provision a SCIM user
+      operationId: POST_scim_v2_Users
+      security: []
+      responses:
+        '201': {description: Created, content: {application/scim+json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /scim/v2/Users/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    get:
+      tags: [SCIM]
+      summary: Get a SCIM user
+      operationId: GET_scim_v2_Users_id
+      security: []
+      responses:
+        '200': {description: User, content: {application/scim+json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      tags: [SCIM]
+      summary: Patch a SCIM user (replace active)
+      operationId: PATCH_scim_v2_Users_id
+      security: []
+      responses:
+        '200': {description: Updated, content: {application/scim+json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+    delete:
+      tags: [SCIM]
+      summary: Delete a SCIM user
+      operationId: DELETE_scim_v2_Users_id
+      security: []
+      responses:
+        '204': {description: Deleted}
+        '404': {$ref: '#/components/responses/NotFound'}
 

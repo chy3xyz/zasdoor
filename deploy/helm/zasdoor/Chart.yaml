@@ -1,0 +1,18 @@
+apiVersion: v2
+name: zasdoor
+description: Production Helm chart for zasdoor - a single-binary IAM and identity platform
+type: application
+version: 0.1.0
+appVersion: "0.5.0"
+kubeVersion: ">=1.23.0-0"
+keywords:
+  - iam
+  - identity
+  - authentication
+  - oidc
+  - webauthn
+home: https://github.com/chy3xyz/zasdoor
+sources:
+  - https://github.com/chy3xyz/zasdoor
+maintainers:
+  - name: zasdoor maintainers

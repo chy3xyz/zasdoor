@@ -27,6 +27,7 @@ const mail = @import("services/mail.zig");
 const cache_svc = @import("services/cache.zig");
 const rate_limit_db = @import("services/rate_limit_db.zig");
 const otlp = @import("services/otlp.zig");
+const instance_config = @import("services/instance_config.zig");
 const jobs = @import("jobs.zig");
 const scheduled = @import("scheduled.zig");
 const user = @import("modules/user/root.zig");
@@ -48,6 +49,7 @@ const web3 = @import("modules/web3/root.zig");
 const agent = @import("modules/agent/root.zig");
 const orgstruct = @import("modules/orgstruct/root.zig");
 const saml = @import("modules/saml/root.zig");
+const scim = @import("modules/scim/root.zig");
 
 /// Set by SIGINT/SIGTERM so the main thread can stop the server gracefully.
 const ShutdownFlag = struct {
@@ -194,6 +196,7 @@ pub fn main(init: std.process.Init) !void {
         orgstruct.persistence.infos,
         saml.persistence.infos,
         rate_limit_db.infos,
+        scim.persistence.infos,
     }).open(allocator, kind, dsn);
     defer store_env.deinit();
     std.log.info("[zent] migrated schema via {s} ({s})", .{ @tagName(kind), dsn });
@@ -204,15 +207,37 @@ pub fn main(init: std.process.Init) !void {
         .jwt_secret = cfg.jwt_secret,
         .token_expiry_seconds = cfg.token_expiry_seconds,
     });
+    var orgstruct_store = orgstruct.persistence.OrgStructStore.init(allocator, store_env.client);
+    var orgstruct_svc = orgstruct.service.OrgStructService.init(allocator, io, &orgstruct_store, &sec);
+    // Instance config JSON may override SMTP settings; env remains the default.
+    var smtp_host = cfg.smtp_host;
+    var smtp_port = cfg.smtp_port;
+    var smtp_username = cfg.smtp_username;
+    var smtp_password = cfg.smtp_password;
+    var smtp_from = cfg.smtp_from;
+    var smtp_starttls = cfg.smtp_starttls;
+    if (orgstruct_svc.getInstanceForTenant(1, 1) catch null) |inst| {
+        defer inst.free(allocator);
+        if (instance_config.parse(allocator, inst.config_json) catch null) |ov_const| {
+            var ov = ov_const;
+            defer ov.deinit(allocator);
+            if (ov.smtp_host) |v| smtp_host = v;
+            if (ov.smtp_port) |v| smtp_port = v;
+            if (ov.smtp_username) |v| smtp_username = v;
+            if (ov.smtp_password) |v| smtp_password = v;
+            if (ov.smtp_from) |v| smtp_from = v;
+            if (ov.smtp_starttls) |v| smtp_starttls = v;
+        }
+    }
     var mailer = mail.Mailer.init(
         allocator,
         io,
-        cfg.smtp_host,
-        cfg.smtp_port,
-        cfg.smtp_username,
-        cfg.smtp_password,
-        cfg.smtp_from,
-        cfg.smtp_starttls,
+        smtp_host,
+        smtp_port,
+        smtp_username,
+        smtp_password,
+        smtp_from,
+        smtp_starttls,
         cfg.mail_console,
     );
     defer mailer.deinit();
@@ -300,9 +325,10 @@ pub fn main(init: std.process.Init) !void {
     var agent_store = agent.persistence.AgentStore.init(allocator, store_env.client);
     var agent_svc = agent.service.AgentService.init(allocator, io, &agent_store, &user_svc, &sec, cfg.app_host);
     var agent_api = agent.api.AgentApi(@TypeOf(agent_svc), @TypeOf(user_svc)).init(&agent_svc, &user_svc, default_tenant_id);
-    var orgstruct_store = orgstruct.persistence.OrgStructStore.init(allocator, store_env.client);
-    var orgstruct_svc = orgstruct.service.OrgStructService.init(allocator, io, &orgstruct_store, &sec);
     var saml_store = saml.persistence.SamlStore.init(allocator, store_env.client);
+    var scim_store = scim.persistence.ScimStore.init(allocator, store_env.client);
+    var scim_svc = scim.service.ScimService.init(allocator, io, &scim_store, &user_svc, default_tenant_id);
+    scim_svc.iam = &iam_svc;
     var saml_svc = saml.service.SamlService.init(allocator, io, &saml_store, cfg.app_host, cfg.app_host);
 
     // ── ZigModu module lifecycle (Application API: scan + validate + start/stop) ──
@@ -420,6 +446,7 @@ pub fn main(init: std.process.Init) !void {
     var webauthn_api = mfa.webauthn_api.WebauthnApi(@TypeOf(webauthn_svc), @TypeOf(user_svc)).init(&webauthn_svc, &user_svc, &login_registry, default_tenant_id);
     var orgstruct_api = orgstruct.api.OrgStructApi(@TypeOf(orgstruct_svc), @TypeOf(user_svc)).init(&orgstruct_svc, &user_svc, &audit_svc, default_tenant_id);
     var saml_api = saml.api.SamlApi(@TypeOf(saml_svc), @TypeOf(user_svc)).init(&saml_svc, &mfa_store, &user_svc, default_tenant_id);
+    var scim_api = scim.api.ScimApi(@TypeOf(scim_svc)).init(&scim_svc);
     var web3_api = web3.api.Web3Api(@TypeOf(web3_svc), @TypeOf(user_svc)).init(&web3_svc, &user_svc, default_tenant_id);
     var idp_api = mfa.idp_api.IdpApi(@TypeOf(idp_svc), @TypeOf(user_svc)).init(&idp_svc, &user_svc, default_tenant_id);
     var system_api = system.api.SystemApi(@TypeOf(cache), @TypeOf(task_svc)).init(
@@ -494,6 +521,7 @@ pub fn main(init: std.process.Init) !void {
     // OAuth2 / OIDC public protocol endpoints (server root, no /api prefix).
     try oauth_api.registerRoutes(&server);
     try saml_api.registerRoutes(&server, &v1);
+    try scim_api.registerRoutes(&server);
 
     // Health: liveness at the server root (probe convention) and readiness
     // under the API prefix (checks the data store).

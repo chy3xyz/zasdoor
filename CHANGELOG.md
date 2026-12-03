@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SCIM 2.0 user provisioning**: fail-closed `/scim/v2/Users` endpoints with
+  hashed bearer tokens, RFC 7644 bodies, userName→email mapping and
+  deactivation via token_version bump + IAM session revocation.
+- **Instance config activation**: active Instance.config_json now overrides
+  SMTP settings at startup; Helm chart under `deploy/helm/zasdoor/` with
+  HPA/Ingress/NetworkPolicy options and validated by helm lint/template.
+### Added
+
 - **Performance baseline**: `scripts/bench-http.sh` (wrk) and
   `docs/benchmark.md` with reproducible ReleaseSafe throughput numbers.
 - **OTLP/HTTP JSON export**: lightweight per-request span exporter behind

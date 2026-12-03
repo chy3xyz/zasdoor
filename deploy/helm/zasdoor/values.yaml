@@ -1,0 +1,164 @@
+# Default values for zasdoor.
+# Override with --set or --values; see README.md for a production example.
+
+replicaCount: 2
+
+image:
+  repository: chy3xyz/zasdoor
+  pullPolicy: IfNotPresent
+  # Overrides the image tag whose default is the chart appVersion.
+  tag: ""
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automount: true
+  annotations: {}
+  # If create is false, the name of an existing ServiceAccount to use.
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+# Pod-level security context (applies to all containers).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container-level security context.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8000
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: zasdoor.local
+      paths:
+        - path: /
+          pathType: Prefix
+  # TLS requires a Secret (e.g. created by cert-manager) in the same namespace.
+  tls: []
+  #  - secretName: zasdoor-tls
+  #    hosts:
+  #      - zasdoor.example.com
+
+resources:
+  limits:
+    cpu: 500m
+    memory: 512Mi
+  requests:
+    cpu: 100m
+    memory: 128Mi
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 80
+  targetMemoryUtilizationPercentage: 80
+
+livenessProbe:
+  httpGet:
+    path: /health/live
+    port: http
+  initialDelaySeconds: 10
+  periodSeconds: 30
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /api/v1/health/ready
+    port: http
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+# Uncomment to gate readiness/liveness until the application has started.
+startupProbe: {}
+#  httpGet:
+#    path: /health/live
+#    port: http
+#  failureThreshold: 30
+#  periodSeconds: 5
+
+# Sensitive values. Set secret.jwtSecret (generate with openssl rand -hex 32).
+# To manage the Secret outside the chart, set secret.existingSecret instead.
+secret:
+  existingSecret: ""
+  jwtSecret: ""
+  pgConninfo: ""
+  smtpPassword: ""
+  keys:
+    jwtSecret: jwt-secret
+    pgConninfo: pg-conninfo
+    smtpPassword: smtp-password
+
+# Non-secret configuration, rendered into a ConfigMap and exposed as env vars.
+config:
+  env: production
+  # Use postgres when running more than one replica (SQLite is per-pod local).
+  dbDriver: postgres
+  httpPort: 8000
+  appHost: ""
+  passwordArgon2id: "true"
+  corsOrigins: ""
+  tokenExpiry: ""
+  webauthnRpId: ""
+  webauthnOrigin: ""
+  webauthnRpName: "Zasdoor"
+  smtp:
+    enabled: false
+    host: ""
+    port: "587"
+    username: ""
+    from: ""
+    starttls: "true"
+
+# Extra environment variables, passed verbatim to the container.
+extraEnv: []
+#  - name: ZASDOOR_AUDIT_RETENTION_DAYS
+#    value: "90"
+# Extra envFrom entries (configMapRef / secretRef).
+extraEnvFrom: []
+
+networkPolicy:
+  # When enabled, restricts ingress to the HTTP port and allows egress for
+  # PostgreSQL/DNS/etc. Customise ingress/egress to tighten further.
+  enabled: false
+  ingress:
+    - ports:
+        - port: 8000
+          protocol: TCP
+  egress:
+    - {}
+
+# Extra volumes / mounts (e.g. a PVC for SQLite or a custom CA bundle).
+extraVolumes: []
+extraVolumeMounts: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+terminationGracePeriodSeconds: 30
