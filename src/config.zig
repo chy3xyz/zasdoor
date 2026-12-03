@@ -71,6 +71,9 @@ pub const Config = struct {
     webauthn_challenge_ttl_seconds: i64 = 300,
     /// 新密码使用 Argon2id(PHC);旧 PBKDF2 哈希仍可验证。默认关闭以兼容既有数据。
     password_argon2id: bool = false,
+    /// OTLP/HTTP JSON collector endpoint; empty disables span export.
+    otlp_endpoint: []const u8 = "",
+    otlp_service_name: []const u8 = "zasdoor",
 
     pub fn fromEnv(environ: *const std.process.Environ.Map) Config {
         var cfg: Config = .{};
@@ -111,6 +114,8 @@ pub const Config = struct {
         cfg.webauthn_origin = environ.get("ZASDOOR_WEBAUTHN_ORIGIN") orelse "http://localhost:3001";
         cfg.webauthn_challenge_ttl_seconds = parseInt64(environ.get("ZASDOOR_WEBAUTHN_CHALLENGE_TTL") orelse "300", 300);
         cfg.password_argon2id = parseBool(environ.get("ZASDOOR_PASSWORD_ARGON2ID") orelse "false", false);
+        cfg.otlp_endpoint = environ.get("ZASDOOR_OTLP_ENDPOINT") orelse "";
+        cfg.otlp_service_name = environ.get("ZASDOOR_OTLP_SERVICE_NAME") orelse "zasdoor";
         return cfg;
     }
 

@@ -158,8 +158,14 @@ pub fn shared(scope: []const u8, store: *Store, max: u32, window_seconds: i64) h
                     try ctx.sendErrorResponse(429, 429, "请求过于频繁，请稍后再试");
                     return;
                 };
-                const now = zmodu.time.wallClockSeconds(io);
                 const ip = http.RequestUtil.getRealIp(ctx);
+                // Local health probes / Testkit dispatch have no real client IP;
+                // do not let a shared "unknown" bucket lock them out.
+                if (ip.len == 0 or std.mem.eql(u8, ip, "unknown")) {
+                    try next(ctx);
+                    return;
+                }
+                const now = zmodu.time.wallClockSeconds(io);
                 const allowed = try Config.limiter.checkAndIncrement(Config.scope_name, ip, Config.max_requests, Config.window_secs, now);
                 if (!allowed) {
                     try ctx.sendErrorResponse(429, 429, "请求过于频繁，请稍后再试");

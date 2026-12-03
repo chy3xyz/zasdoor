@@ -39,20 +39,19 @@ pub fn verifyRsa(
     pubkey: std.crypto.Certificate.rsa.PublicKey,
     alg: Algorithm,
 ) DsigError!void {
-    const Hash = switch (alg) {
-        .rsa_sha256 => std.crypto.hash.sha2.Sha256,
-        .rsa_sha1 => std.crypto.hash.sha1.Sha1,
-    };
-    const mod_len: usize = switch (pubkey.n.bits()) {
-        0...2047 => return error.InvalidSignatureLength,
-        2048...3071 => 256,
-        3072...4095 => 384,
-        4096...8192 => 512,
-        else => return error.InvalidSignatureLength,
-    };
-    if (sig.len != mod_len) return error.InvalidSignatureLength;
-    const sig_array: *const [mod_len]u8 = @ptrCast(sig.ptr);
-    std.crypto.Certificate.rsa.PKCS1v1_5Signature.verify(mod_len, sig_array, signed_info_c14n, pubkey, Hash) catch return error.InvalidSignature;
+    const bits = pubkey.n.bits();
+    if (sig.len == 256 and bits >= 2048 and bits <= 3071) return verifySized(256, sig, signed_info_c14n, pubkey, alg);
+    if (sig.len == 384 and bits >= 3072 and bits <= 4095) return verifySized(384, sig, signed_info_c14n, pubkey, alg);
+    if (sig.len == 512 and bits >= 4096 and bits <= 8192) return verifySized(512, sig, signed_info_c14n, pubkey, alg);
+    return error.InvalidSignatureLength;
+}
+
+fn verifySized(comptime N: usize, sig: []const u8, msg: []const u8, pubkey: std.crypto.Certificate.rsa.PublicKey, alg: Algorithm) DsigError!void {
+    const sig_array: *const [N]u8 = @ptrCast(sig.ptr);
+    switch (alg) {
+        .rsa_sha256 => std.crypto.Certificate.rsa.PKCS1v1_5Signature.verify(N, sig_array, msg, pubkey, std.crypto.hash.sha2.Sha256) catch return error.InvalidSignature,
+        .rsa_sha1 => std.crypto.Certificate.rsa.PKCS1v1_5Signature.verify(N, sig_array, msg, pubkey, std.crypto.hash.Sha1) catch return error.InvalidSignature,
+    }
 }
 
 test "dsig: algorithm URI allow-list" {

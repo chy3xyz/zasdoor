@@ -70,9 +70,11 @@ a shared backend is wired (zmodu 0.43.8 does not yet export a Redis limiter
 consumable API).
 
 **Tracing / observability**: `zmodu.http.tracingMiddleware()` propagates
-`x-trace-id`, sets the request trace scope and logs method/path/status/elapsed
-μs. `/metrics` is Prometheus text (IP-allowlisted when configured). OTLP
-export is not built in — bridge the structured trace logs with a collector.
+`x-trace-id`; zasdoor's lightweight OTLP middleware exports one minimal span
+per request (trace id, method, route, status) as OTLP/HTTP JSON when
+`ZASDOOR_OTLP_ENDPOINT` is set (service name via `ZASDOOR_OTLP_SERVICE_NAME`).
+Export failures are logged and never fail the request. `/metrics` is Prometheus
+text (IP-allowlisted when configured). See docs/benchmark.md for throughput.
 
 Special cases you must branch on:
 

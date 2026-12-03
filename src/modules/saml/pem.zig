@@ -48,7 +48,7 @@ pub fn decodeCertificate(a: std.mem.Allocator, pem: []const u8) PemError!Pin {
 /// Parse RSA public key from a pinned DER certificate and enforce 2048-4096 bits.
 pub fn rsaPublicKey(der: []const u8) PemError!std.crypto.Certificate.rsa.PublicKey {
     const parsed = std.crypto.Certificate.parse(.{ .buffer = der, .index = 0 }) catch return error.InvalidCertificate;
-    const spki = parsed.publicKey() catch return error.InvalidCertificate;
+    const spki = parsed.pubKey();
     const parts = std.crypto.Certificate.rsa.PublicKey.parseDer(spki) catch return error.InvalidCertificate;
     if (parts.modulus.len < 256 or parts.modulus.len > 512) return error.InvalidCertificate;
     return std.crypto.Certificate.rsa.PublicKey.fromBytes(parts.exponent, parts.modulus) catch return error.InvalidCertificate;

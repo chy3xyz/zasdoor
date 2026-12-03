@@ -22,7 +22,7 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
             return .{ .svc = svc, .mfa_store = mfa_store, .users = users, .default_tenant_id = default_tenant_id };
         }
 
-        pub fn registerRoutes(self: *Self, root: *http.Server, v1: *http.RouteGroup) !void {
+        pub fn registerRoutes(self: *Self, root: *http.Server, v1: anytype) !void {
             try root.addRoute(.{ .method = .GET, .path = "saml/{id}/metadata", .handler = metadata, .user_data = @ptrCast(@alignCast(self)) });
             try root.addRoute(.{ .method = .GET, .path = "saml/{id}/login", .handler = login, .user_data = @ptrCast(@alignCast(self)) });
             try root.addRoute(.{ .method = .POST, .path = "saml/{id}/acs", .handler = acs, .user_data = @ptrCast(@alignCast(self)) });
@@ -46,16 +46,16 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 ctx.status_code = 404;
                 return;
             };
-            const cfg = (try self.loadConfig(id)) orelse {
+            var cfg = (try self.loadConfig(id)) orelse {
                 ctx.status_code = 404;
                 return;
             };
             defer cfg.deinit();
-            const xml = try self.svc.metadataXml(id);
-            defer self.svc.allocator.free(xml);
+            const meta_xml = try self.svc.metadataXml(id);
+            defer self.svc.allocator.free(meta_xml);
             try ctx.setHeader("Content-Type", "application/samlmetadata+xml; charset=utf-8");
             try ctx.setHeader("Cache-Control", "public, max-age=300");
-            try ctx.text(200, xml);
+            try ctx.text(200, meta_xml);
         }
 
         fn login(ctx: *http.Context) !void {
@@ -64,7 +64,7 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 ctx.status_code = 404;
                 return;
             };
-            const cfg = (try self.loadConfig(id)) orelse {
+            var cfg = (try self.loadConfig(id)) orelse {
                 ctx.status_code = 404;
                 return;
             };
@@ -80,10 +80,16 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 ctx.status_code = 500;
                 return;
             };
-            const state = try std.fmt.allocPrint(self.svc.allocator, "_{s}", .{std.fmt.fmtSliceHexLower(&idbuf)});
+            var hexbuf: [32]u8 = undefined;
+            const hexchars = "0123456789abcdef";
+            for (&idbuf, 0..) |b, i| {
+                hexbuf[i * 2] = hexchars[b >> 4];
+                hexbuf[i * 2 + 1] = hexchars[b & 0xf];
+            }
+            const state = try std.fmt.allocPrint(self.svc.allocator, "_{s}", .{&hexbuf});
             defer self.svc.allocator.free(state);
             const now = zmodu.time.wallClockSeconds(self.svc.io);
-            try self.mfa_store.createFederatedState(self.default_tenant_id, id, state, redirect_to, now + 600, now);
+            _ = try self.mfa_store.createFederatedState(self.default_tenant_id, id, state, redirect_to, now + 600, now);
             const req_b64 = try self.svc.buildAuthnRequest(cfg.sso_url, state, now, cfg.name_id_format);
             defer self.svc.allocator.free(req_b64);
             const sep: []const u8 = if (std.mem.indexOfScalar(u8, cfg.sso_url, '?') != null) "&" else "?";
@@ -109,7 +115,7 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 ctx.status_code = 404;
                 return;
             };
-            const cfg = (try self.loadConfig(id)) orelse {
+            var cfg = (try self.loadConfig(id)) orelse {
                 ctx.status_code = 404;
                 return;
             };
@@ -200,13 +206,13 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 };
             }
 
-            const facts = self.svc.extractAssertion(doc.root, &cfg) catch {
+            var facts = self.svc.extractAssertion(doc.root, &cfg) catch {
                 ctx.status_code = 400;
                 return;
             };
             defer facts.deinit(self.svc.allocator);
             // Issuer / Audience / Recipient / time window / InResponseTo.
-            self.svc.validateAssertion(&facts, doc.root, &cfg, zmodu.time.wallClockSeconds(self.svc.io), relay) catch {
+            service.validateAssertion(self.svc, &facts, doc.root, &cfg, zmodu.time.wallClockSeconds(self.svc.io), relay) catch {
                 ctx.status_code = 400;
                 return;
             };
@@ -218,7 +224,7 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 ctx.status_code = 400;
                 return;
             }
-            const row_opt = self.svc.store.getUserByEmail(email) catch {
+            const row_opt = self.users.store.getUserByEmail(email) catch {
                 ctx.status_code = 500;
                 return;
             };
@@ -233,9 +239,19 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 ctx.status_code = 400;
                 return;
             }
-            const ticket = try self.svc.createTicket(self.default_tenant_id, id, user.id, "/", now);
-            defer self.svc.allocator.free(ticket);
-            const loc = try std.fmt.allocPrint(self.svc.allocator, "{s}/saml/complete?ticket={s}", .{ self.svc.app_host, ticket });
+            var ticket_bytes: [32]u8 = undefined;
+            std.Io.randomSecure(self.svc.io, &ticket_bytes) catch {
+                ctx.status_code = 500;
+                return;
+            };
+            const hexchars = "0123456789abcdef";
+            var ticket_hex: [64]u8 = undefined;
+            for (ticket_bytes, 0..) |b, i| {
+                ticket_hex[i * 2] = hexchars[b >> 4];
+                ticket_hex[i * 2 + 1] = hexchars[b & 0xf];
+            }
+            try self.svc.store.createTicket(self.default_tenant_id, id, &ticket_hex, user.id, "/", now + 60, now);
+            const loc = try std.fmt.allocPrint(self.svc.allocator, "{s}/saml/complete?ticket={s}", .{ self.svc.app_host, &ticket_hex });
             defer self.svc.allocator.free(loc);
             try ctx.setHeader("Location", loc);
             try ctx.text(303, "");

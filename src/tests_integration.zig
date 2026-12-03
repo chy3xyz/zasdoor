@@ -25,6 +25,7 @@ const web3 = @import("modules/web3/root.zig");
 const agent = @import("modules/agent/root.zig");
 const orgstruct = @import("modules/orgstruct/root.zig");
 const saml = @import("modules/saml/root.zig");
+const rate_limit_db = @import("services/rate_limit_db.zig");
 
 const Testkit = zmodu.http.Testkit;
 const Pair = Testkit.AttrPair;
@@ -51,6 +52,7 @@ fn openMemory(allocator: std.mem.Allocator) !db_mod.StoreEnv(schema.infos, .{
     agent.persistence.infos,
     orgstruct.persistence.infos,
     saml.persistence.infos,
+    rate_limit_db.infos,
 }) {
     return db_mod.StoreEnv(schema.infos, .{
         tenant.persistence.infos,
@@ -72,6 +74,7 @@ fn openMemory(allocator: std.mem.Allocator) !db_mod.StoreEnv(schema.infos, .{
         agent.persistence.infos,
         orgstruct.persistence.infos,
         saml.persistence.infos,
+        rate_limit_db.infos,
     }).open(allocator, .sqlite, ":memory:");
 }
 

@@ -25,6 +25,7 @@ const web3 = @import("modules/web3/root.zig");
 const agent = @import("modules/agent/root.zig");
 const orgstruct = @import("modules/orgstruct/root.zig");
 const saml = @import("modules/saml/root.zig");
+const rate_limit_db = @import("services/rate_limit_db.zig");
 const cache_svc = @import("services/cache.zig");
 const mail = @import("services/mail.zig");
 
@@ -55,6 +56,7 @@ fn openMemory(allocator: std.mem.Allocator) !db_mod.StoreEnv(schema.infos, .{
     authzm.persistence.infos,
     orgstruct.persistence.infos,
     saml.persistence.infos,
+    rate_limit_db.infos,
 }) {
     return db_mod.StoreEnv(schema.infos, .{
         tenant.persistence.infos,
@@ -77,6 +79,7 @@ fn openMemory(allocator: std.mem.Allocator) !db_mod.StoreEnv(schema.infos, .{
         authzm.persistence.infos,
         orgstruct.persistence.infos,
         saml.persistence.infos,
+        rate_limit_db.infos,
     }).open(allocator, .sqlite, ":memory:");
 }
 
@@ -119,6 +122,7 @@ test "sqlite store query prepares and runs standalone" {
         authzm.persistence.infos,
         orgstruct.persistence.infos,
         saml.persistence.infos,
+        rate_limit_db.infos,
     }).open(allocator, .sqlite, ":memory:");
     defer env.deinit();
     var store = user.persistence.UserStore.init(allocator, env.client);

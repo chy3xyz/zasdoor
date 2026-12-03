@@ -26,6 +26,7 @@ const authorize_mw = @import("middleware/authorize.zig");
 const mail = @import("services/mail.zig");
 const cache_svc = @import("services/cache.zig");
 const rate_limit_db = @import("services/rate_limit_db.zig");
+const otlp = @import("services/otlp.zig");
 const jobs = @import("jobs.zig");
 const scheduled = @import("scheduled.zig");
 const user = @import("modules/user/root.zig");
@@ -192,6 +193,7 @@ pub fn main(init: std.process.Init) !void {
         authz.persistence.infos,
         orgstruct.persistence.infos,
         saml.persistence.infos,
+        rate_limit_db.infos,
     }).open(allocator, kind, dsn);
     defer store_env.deinit();
     std.log.info("[zent] migrated schema via {s} ({s})", .{ @tagName(kind), dsn });
@@ -271,7 +273,7 @@ pub fn main(init: std.process.Init) !void {
         .name = eventstore.user_snapshot.projection_name,
         .run = eventstore.user_snapshot.project,
     };
-    var event_svc = eventstore.service.EventService.init(allocator, io, &event_store, .{ user_projection, user_snapshot });
+    var event_svc = eventstore.service.EventService.init(allocator, io, &event_store, &[_]eventstore.service.Projection{ user_projection, user_snapshot });
     var command_bus = eventstore.command.CommandBus{};
     _ = &command_bus;
     // Rebuild the user snapshot read model from the event stream at startup.
@@ -455,6 +457,8 @@ pub fn main(init: std.process.Init) !void {
     defer access_log.deinit();
     var metrics = metrics_mod.Metrics.init(io);
     try server.addMiddleware(zmodu.http.tracingMiddleware());
+    var otlp_exporter = otlp.Exporter.init(allocator, io, .{ .endpoint = cfg.otlp_endpoint, .service_name = cfg.otlp_service_name });
+    try server.addMiddleware(otlp.middleware(&otlp_exporter));
     try server.addMiddleware(rate_limit_db.shared("global", &rate_limit_store, 600, 60));
     try server.addMiddleware(metrics.middleware());
     try server.addMiddleware(try sec_headers.securityHeaders());

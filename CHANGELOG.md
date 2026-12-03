@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Performance baseline**: `scripts/bench-http.sh` (wrk) and
+  `docs/benchmark.md` with reproducible ReleaseSafe throughput numbers.
+- **OTLP/HTTP JSON export**: lightweight per-request span exporter behind
+  `ZASDOOR_OTLP_ENDPOINT`; no dependency on a full OpenTelemetry SDK and
+  export failures are best-effort.
+### Added
+
 - **SAML assertion hardening**: Reference/DigestValue verification (exclusive
   c14n of the signed element with enveloped Signature removed) and assertion
   condition validation (Issuer, Audience, Recipient, bearer confirmation,
