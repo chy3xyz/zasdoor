@@ -159,9 +159,15 @@ pub const Web3Service = struct {
             w.free(self.allocator);
         }
         if (wallet_user == 0) return .{ .token = null, .user_id = 0 };
-        const sub = std.fmt.allocPrint(self.allocator, "{d}", .{wallet_user}) catch return error.Unexpected;
+        const row_opt = self.users.getUserById(wallet_user) catch return error.Unexpected;
+        const row = row_opt orelse return error.Unexpected;
+        defer row.free(self.users.store.allocator);
+        const sub = std.fmt.allocPrint(self.allocator, "{d}", .{row.id}) catch return error.Unexpected;
         defer self.allocator.free(sub);
-        const token = self.sec.module.generateToken(sub, &.{}) catch return error.Unexpected;
+        const tenant = std.fmt.allocPrint(self.allocator, "{d}", .{row.tenant_id}) catch return error.Unexpected;
+        defer self.allocator.free(tenant);
+        const roles: []const []const u8 = if (row.admin) &[_][]const u8{"admin"} else &.{};
+        const token = self.sec.module.generateTokenWithTenantAndVersion(sub, roles, tenant, row.token_version) catch return error.Unexpected;
         return .{ .token = token, .user_id = wallet_user };
     }
 

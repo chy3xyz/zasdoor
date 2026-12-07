@@ -151,9 +151,9 @@ pub const OAuthService = struct {
             try buf.appendSlice(self.allocator, ",\"phone_number_verified\":false");
         }
         if (std.mem.indexOf(u8, scope, "address") != null and user.address.len > 0) {
-            try buf.appendSlice(self.allocator, ",\"address\":{\"formatted\":\"");
-            try buf.appendSlice(self.allocator, user.address);
-            try buf.appendSlice(self.allocator, "\"}");
+            try buf.appendSlice(self.allocator, ",\"address\":{\"formatted\":");
+            try appendJsonString(&buf, self.allocator, user.address);
+            try buf.appendSlice(self.allocator, "}");
         }
         // OIDC at_hash binds the ID token to the access token (required when
         // both are returned from the token endpoint). c_hash is intentionally
@@ -400,6 +400,8 @@ pub const OAuthService = struct {
         code: []const u8,
         redirect_uri: []const u8,
         verifier: ?[]const u8,
+        client_id: []const u8,
+        client_secret: []const u8,
     ) OAuthError!TokenIssue {
         const code_hash = hashToken(self.allocator, code) catch return error.InvalidGrant;
         defer self.allocator.free(code_hash);
@@ -420,8 +422,23 @@ pub const OAuthService = struct {
 
         self.iam_svc.store.consumeAuthCode(code_row.id, self.now()) catch {};
 
-        const app_opt = self.iam_svc.getApplication(code_row.application_id) catch return error.InvalidClient;
-        const app = app_opt orelse return error.InvalidClient;
+        // Bind the code to its client. Confidential clients authenticate with
+        // their secret; public clients are allowed only with PKCE.
+        var app: iam.ApplicationRow = undefined;
+        if (client_secret.len > 0) {
+            const authed_opt = self.iam_svc.authenticateClient(client_id, client_secret) catch return error.InvalidClient;
+            const authed = authed_opt orelse return error.InvalidClient;
+            defer authed.free(self.iam_svc.allocator);
+            if (authed.id != code_row.application_id) return error.InvalidClient;
+            const loaded = self.iam_svc.getApplication(code_row.application_id) catch return error.InvalidClient;
+            app = loaded orelse return error.InvalidClient;
+        } else {
+            const loaded = self.iam_svc.getApplicationByClientId(client_id) catch return error.InvalidClient;
+            const pub_app = loaded orelse return error.InvalidClient;
+            errdefer pub_app.free(self.iam_svc.allocator);
+            if (pub_app.id != code_row.application_id or !pub_app.pkce_required or code_row.code_challenge.len == 0) return error.InvalidClient;
+            app = pub_app;
+        }
         defer app.free(self.iam_svc.allocator);
 
         const user_opt = self.users.getUserById(code_row.user_id) catch return error.InvalidGrant;
@@ -787,7 +804,7 @@ pub const OAuthService = struct {
             return self.tokenClientCredentials(app, scope orelse "");
         }
         if (std.mem.eql(u8, grant_type, "authorization_code")) {
-            return self.tokenExchangeCode(code orelse return error.InvalidRequest, redirect_uri orelse "", code_verifier);
+            return self.tokenExchangeCode(code orelse return error.InvalidRequest, redirect_uri orelse "", code_verifier, client_id, client_secret);
         }
         if (std.mem.eql(u8, grant_type, "refresh_token")) {
             return self.tokenRefresh(client_id, client_secret, refresh_token orelse return error.InvalidRequest);
@@ -912,12 +929,26 @@ pub fn hashToken(a: std.mem.Allocator, token: []const u8) ![]const u8 {
 }
 
 /// Append a quoted string pair. Values must not contain quote characters.
+/// Append a JSON string literal (including quotes) with full escaping.
+pub fn appendJsonString(buf: *std.ArrayList(u8), a: std.mem.Allocator, value: []const u8) !void {
+    try buf.append(a, '"');
+    for (value) |c| switch (c) {
+        '"' => try buf.appendSlice(a, "\\\""),
+        '\\' => try buf.appendSlice(a, "\\\\"),
+        '\n' => try buf.appendSlice(a, "\\n"),
+        '\r' => try buf.appendSlice(a, "\\r"),
+        '\t' => try buf.appendSlice(a, "\\t"),
+        0...8, 11, 12, 14...0x1f => try buf.print(a, "\\u{x:0>4}", .{c}),
+        else => try buf.append(a, c),
+    };
+    try buf.append(a, '"');
+}
+
 fn jsonAppendStr(buf: *std.ArrayList(u8), a: std.mem.Allocator, key: []const u8, value: []const u8) !void {
     try buf.appendSlice(a, ",\"");
     try buf.appendSlice(a, key);
-    try buf.appendSlice(a, "\":\"");
-    try buf.appendSlice(a, value);
-    try buf.appendSlice(a, "\"");
+    try buf.appendSlice(a, "\":");
+    try appendJsonString(buf, a, value);
 }
 
 /// Exact-match a candidate against a JSON string array (redirect_uris /
@@ -986,4 +1017,12 @@ fn objInt(m: std.json.ObjectMap, k: []const u8) ?i64 {
         .integer => |i| i,
         else => null,
     };
+}
+
+test "oauth: JSON string escaping prevents claim injection" {
+    const a = std.testing.allocator;
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(a);
+    try appendJsonString(&buf, a, "x\",\"admin\":\"true");
+    try std.testing.expectEqualStrings("\"x\\\",\\\"admin\\\":\\\"true\"", buf.items);
 }

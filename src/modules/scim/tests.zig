@@ -115,7 +115,7 @@ test "scim: provision, lookup, deactivate (token_version bump) and delete" {
     try std.testing.expectEqual(@as(i64, 7), row.tenant_id);
     try std.testing.expectEqual(@as(i64, 0), row.token_version);
 
-    const found_opt = try ctx.svc.findByUserName(a, "ALICE@example.com");
+    const found_opt = try ctx.svc.findByUserName(a, "ALICE@example.com", 7);
     const found = found_opt.?;
     defer found.free(a);
     try std.testing.expectEqual(id, found.id);
@@ -128,16 +128,16 @@ test "scim: provision, lookup, deactivate (token_version bump) and delete" {
     }, 7));
 
     // Deactivation bumps token_version without adding a User column.
-    try ctx.svc.patchActive(id, false);
+    try ctx.svc.patchActive(id, false, 7);
     const disabled = (try ctx.store.getUserById(id)).?;
     defer disabled.free(a);
     try std.testing.expectEqual(@as(i64, 1), disabled.token_version);
 
     // Unknown user is 404-equivalent at the service boundary.
-    try std.testing.expectError(error.UserNotFound, ctx.svc.patchActive(99999, false));
-    try std.testing.expectError(error.UserNotFound, ctx.svc.deleteUser(99999));
+    try std.testing.expectError(error.UserNotFound, ctx.svc.patchActive(99999, false, 7));
+    try std.testing.expectError(error.UserNotFound, ctx.svc.deleteUser(99999, 7));
 
-    try ctx.svc.deleteUser(id);
+    try ctx.svc.deleteUser(id, 7);
     try std.testing.expect((try ctx.store.getUserById(id)) == null);
 }
 

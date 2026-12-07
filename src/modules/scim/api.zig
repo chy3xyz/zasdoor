@@ -52,9 +52,8 @@ pub fn ScimApi(comptime Service: type) type {
             // No /Bulk route, no generic /Users with no filter: fail closed.
         }
 
-        fn selfFrom(ctx: *http.Context) *Self {
-            const s: ?*Self = ctx.userData(Self);
-            return s orelse unreachable;
+        fn selfFrom(ctx: *http.Context) !*Self {
+            return ctx.userData(Self) orelse error.MissingHandlerState;
         }
 
         fn scimError(ctx: *http.Context, status: u16, scim_type: ?[]const u8, detail: []const u8) !void {
@@ -103,8 +102,11 @@ pub fn ScimApi(comptime Service: type) type {
         }
 
         fn listUsers(ctx: *http.Context) !void {
-            const self = selfFrom(ctx);
-            _ = self.authorize(ctx) orelse return;
+            const self = selfFrom(ctx) catch {
+                ctx.status_code = 500;
+                return;
+            };
+            const tenant = self.authorize(ctx) orelse return;
 
             const filters = ctx.queryValues("filter");
             if (filters.len == 0) {
@@ -132,7 +134,7 @@ pub fn ScimApi(comptime Service: type) type {
                 }
             }
 
-            const row_opt = self.svc.findByUserName(ctx.allocator, user_name) catch {
+            const row_opt = self.svc.findByUserName(ctx.allocator, user_name, tenant) catch {
                 try scimError(ctx, 500, null, "internal error");
                 return;
             };
@@ -157,7 +159,10 @@ pub fn ScimApi(comptime Service: type) type {
         }
 
         fn createUser(ctx: *http.Context) !void {
-            const self = selfFrom(ctx);
+            const self = selfFrom(ctx) catch {
+                ctx.status_code = 500;
+                return;
+            };
             const tenant = self.authorize(ctx) orelse return;
 
             var parsed = (try parseBody(ctx)) orelse {
@@ -208,9 +213,9 @@ pub fn ScimApi(comptime Service: type) type {
                 try provisionError(ctx, err);
                 return;
             };
-            const row_opt = self.svc.users.getUserById(id) catch {
-                try scimError(ctx, 500, null, "internal error");
-                return;
+            const row_opt = self.svc.tenantUser(id, tenant) catch |err| switch (err) {
+                error.UserNotFound => null,
+                else => return try scimError(ctx, 500, null, "internal error"),
             };
             const row = row_opt orelse {
                 try scimError(ctx, 500, null, "internal error");
@@ -228,15 +233,18 @@ pub fn ScimApi(comptime Service: type) type {
         }
 
         fn getUser(ctx: *http.Context) !void {
-            const self = selfFrom(ctx);
-            _ = self.authorize(ctx) orelse return;
+            const self = selfFrom(ctx) catch {
+                ctx.status_code = 500;
+                return;
+            };
+            const tenant = self.authorize(ctx) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try scimError(ctx, 404, null, "user not found");
                 return;
             };
-            const row_opt = self.svc.users.getUserById(id) catch {
-                try scimError(ctx, 500, null, "internal error");
-                return;
+            const row_opt = self.svc.tenantUser(id, tenant) catch |err| switch (err) {
+                error.UserNotFound => null,
+                else => return try scimError(ctx, 500, null, "internal error"),
             };
             const row = row_opt orelse {
                 try scimError(ctx, 404, null, "user not found");
@@ -254,8 +262,11 @@ pub fn ScimApi(comptime Service: type) type {
         }
 
         fn patchUser(ctx: *http.Context) !void {
-            const self = selfFrom(ctx);
-            _ = self.authorize(ctx) orelse return;
+            const self = selfFrom(ctx) catch {
+                ctx.status_code = 500;
+                return;
+            };
+            const tenant = self.authorize(ctx) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try scimError(ctx, 404, null, "user not found");
                 return;
@@ -308,13 +319,13 @@ pub fn ScimApi(comptime Service: type) type {
                 },
             };
 
-            self.svc.patchActive(id, active) catch |err| {
+            self.svc.patchActive(id, active, tenant) catch |err| {
                 try provisionError(ctx, err);
                 return;
             };
-            const row_opt = self.svc.users.getUserById(id) catch {
-                try scimError(ctx, 500, null, "internal error");
-                return;
+            const row_opt = self.svc.tenantUser(id, tenant) catch |err| switch (err) {
+                error.UserNotFound => null,
+                else => return try scimError(ctx, 500, null, "internal error"),
             };
             const row = row_opt orelse {
                 try scimError(ctx, 404, null, "user not found");
@@ -332,13 +343,16 @@ pub fn ScimApi(comptime Service: type) type {
         }
 
         fn deleteUser(ctx: *http.Context) !void {
-            const self = selfFrom(ctx);
-            _ = self.authorize(ctx) orelse return;
+            const self = selfFrom(ctx) catch {
+                ctx.status_code = 500;
+                return;
+            };
+            const tenant = self.authorize(ctx) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try scimError(ctx, 404, null, "user not found");
                 return;
             };
-            self.svc.deleteUser(id) catch |err| {
+            self.svc.deleteUser(id, tenant) catch |err| {
                 try provisionError(ctx, err);
                 return;
             };

@@ -182,9 +182,27 @@ pub const ScimService = struct {
         self.allocator.free(u.display_name);
     }
 
-    /// GET /Users?filter=userName eq "x"&count=n - at most one match.
-    pub fn findByUserName(self: *ScimService, allocator: std.mem.Allocator, user_name: []const u8) !?user_svc_mod.UserRow {
-        return self.users.getUserByEmail(allocator, user_name);
+    /// GET /Users?filter=userName eq "x"&count=n - at most one match
+    /// within the authenticated tenant.
+    pub fn findByUserName(self: *ScimService, allocator: std.mem.Allocator, user_name: []const u8, tenant_id: i64) !?user_svc_mod.UserRow {
+        const row_opt = self.users.getUserByEmail(allocator, user_name) catch return error.Unexpected;
+        const row = row_opt orelse return null;
+        if (row.tenant_id != tenant_id) {
+            row.free(self.users.store.allocator);
+            return null;
+        }
+        return row;
+    }
+
+    /// Load a user only when it belongs to the authenticated tenant.
+    pub fn tenantUser(self: *ScimService, id: i64, tenant_id: i64) ProvisionError!user_svc_mod.UserRow {
+        const row_opt = self.users.getUserById(id) catch return error.Unexpected;
+        const row = row_opt orelse return error.UserNotFound;
+        if (row.tenant_id != tenant_id) {
+            row.free(self.users.store.allocator);
+            return error.UserNotFound;
+        }
+        return row;
     }
 
     /// POST /Users - provision a user with an unguessable local password.
@@ -208,9 +226,9 @@ pub const ScimService = struct {
 
     /// PATCH /Users/{id} with replace active - deactivation invalidates all
     /// JWTs (token_version bump) and revokes persisted sessions.
-    pub fn patchActive(self: *ScimService, id: i64, active: bool) ProvisionError!void {
-        const row_opt = self.users.getUserById(id) catch return error.Unexpected;
-        if (row_opt) |row| row.free(self.users.store.allocator) else return error.UserNotFound;
+    pub fn patchActive(self: *ScimService, id: i64, active: bool, tenant_id: i64) ProvisionError!void {
+        const row = try self.tenantUser(id, tenant_id);
+        row.free(self.users.store.allocator);
         if (active) return;
         self.deactivate(id) catch return error.Unexpected;
     }
@@ -223,9 +241,9 @@ pub const ScimService = struct {
         };
     }
 
-    pub fn deleteUser(self: *ScimService, id: i64) ProvisionError!void {
-        const row_opt = self.users.getUserById(id) catch return error.Unexpected;
-        if (row_opt) |row| row.free(self.users.store.allocator) else return error.UserNotFound;
+    pub fn deleteUser(self: *ScimService, id: i64, tenant_id: i64) ProvisionError!void {
+        const row = try self.tenantUser(id, tenant_id);
+        row.free(self.users.store.allocator);
         self.users.deleteUser(id) catch return error.Unexpected;
     }
 };

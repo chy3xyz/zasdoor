@@ -438,23 +438,23 @@ pub fn OAuthApi(comptime Service: type, comptime UserService: type) type {
             const scope = self.objStr(root, "scope") orelse "";
             var buf = std.ArrayList(u8).empty;
             defer buf.deinit(ctx.allocator);
-            try buf.appendSlice(ctx.allocator, "{\"sub\":\"");
-            try buf.appendSlice(ctx.allocator, sub);
-            try buf.appendSlice(ctx.allocator, "\",\"name\":\"");
-            try buf.appendSlice(ctx.allocator, row.name);
-            try buf.appendSlice(ctx.allocator, "\",\"email\":\"");
-            try buf.appendSlice(ctx.allocator, row.email);
-            try buf.appendSlice(ctx.allocator, "\",\"email_verified\":");
+            try buf.appendSlice(ctx.allocator, "{\"sub\":");
+            try service.appendJsonString(&buf, ctx.allocator, sub);
+            try buf.appendSlice(ctx.allocator, ",\"name\":");
+            try service.appendJsonString(&buf, ctx.allocator, row.name);
+            try buf.appendSlice(ctx.allocator, ",\"email\":");
+            try service.appendJsonString(&buf, ctx.allocator, row.email);
+            try buf.appendSlice(ctx.allocator, ",\"email_verified\":");
             try buf.appendSlice(ctx.allocator, if (row.verified) "true" else "false");
             if (std.mem.indexOf(u8, scope, "phone") != null and row.phone.len > 0) {
-                try buf.appendSlice(ctx.allocator, ",\"phone_number\":\"");
-                try buf.appendSlice(ctx.allocator, row.phone);
-                try buf.appendSlice(ctx.allocator, "\",\"phone_number_verified\":false");
+                try buf.appendSlice(ctx.allocator, ",\"phone_number\":");
+                try service.appendJsonString(&buf, ctx.allocator, row.phone);
+                try buf.appendSlice(ctx.allocator, ",\"phone_number_verified\":false");
             }
             if (std.mem.indexOf(u8, scope, "address") != null and row.address.len > 0) {
-                try buf.appendSlice(ctx.allocator, ",\"address\":{\"formatted\":\"");
-                try buf.appendSlice(ctx.allocator, row.address);
-                try buf.appendSlice(ctx.allocator, "\"}");
+                try buf.appendSlice(ctx.allocator, ",\"address\":{\"formatted\":");
+                try service.appendJsonString(&buf, ctx.allocator, row.address);
+                try buf.appendSlice(ctx.allocator, "}");
             }
             try buf.append(ctx.allocator, '}');
             try ctx.json(200, buf.items);

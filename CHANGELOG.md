@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - 2026-10-18
 
+### Security
+
+- **OAuth authorization-code client binding**: code exchange now requires
+  confidential-client authentication (or PKCE for public clients) and verifies
+  the code belongs to the presenting client — closes client impersonation.
+- **SCIM tenant isolation**: every SCIM lookup is scoped to the authenticated
+  tenant; cross-tenant users return 404 instead of being modified.
+- **SAML unsolicited-response rejection**: RelayState is mandatory and must
+  match a valid unused login state.
+- **OIDC claim injection**: ID-token and userinfo string claims are JSON-escaped
+  (quote/backslash/control chars); added regression test.
+- **SIWE token revocation**: wallet-login JWTs now carry tenant + token_version
+  so tokenVersionGuard and SCIM deactivation can invalidate them.
+- Request-handler `unreachable` panics replaced with graceful 500 responses.
 ### Added
 
 - **Instance management UI**: admin page to list/create/edit/delete instances

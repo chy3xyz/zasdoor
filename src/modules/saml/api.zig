@@ -30,8 +30,8 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
             try v1.post("/auth/saml/exchange", exchange, @ptrCast(@alignCast(self)));
         }
 
-        fn selfFrom(ctx: *http.Context) *Self {
-            return @ptrCast(@alignCast(ctx.user_data orelse unreachable));
+        fn selfFrom(ctx: *http.Context) !*Self {
+            return @ptrCast(@alignCast(ctx.user_data orelse return error.MissingHandlerState));
         }
 
         fn loadConfig(self: *Self, provider_id: i64) !?config.SamlConfig {
@@ -41,7 +41,10 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
         }
 
         fn metadata(ctx: *http.Context) !void {
-            const self = selfFrom(ctx);
+            const self = selfFrom(ctx) catch {
+                ctx.status_code = 500;
+                return;
+            };
             const id = ctx.paramInt(i64, "id") catch {
                 ctx.status_code = 404;
                 return;
@@ -59,7 +62,10 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
         }
 
         fn login(ctx: *http.Context) !void {
-            const self = selfFrom(ctx);
+            const self = selfFrom(ctx) catch {
+                ctx.status_code = 500;
+                return;
+            };
             const id = ctx.paramInt(i64, "id") catch {
                 ctx.status_code = 404;
                 return;
@@ -109,7 +115,10 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
         /// pinned certs, extract facts, claim the assertion id once and issue
         /// a one-time ticket for the SPA exchange.
         fn acs(ctx: *http.Context) !void {
-            const self = selfFrom(ctx);
+            const self = selfFrom(ctx) catch {
+                ctx.status_code = 500;
+                return;
+            };
             try ctx.setHeader("Cache-Control", "no-store");
             const id = ctx.paramInt(i64, "id") catch {
                 ctx.status_code = 404;
@@ -184,8 +193,12 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 return;
             };
 
-            // Consume the single-use login state (RelayState = request id).
-            if (relay) |state| {
+            // RelayState is mandatory: unsolicited responses are refused.
+            const state = relay orelse {
+                ctx.status_code = 400;
+                return;
+            };
+            {
                 const row = self.mfa_store.findFederatedState(state) catch {
                     ctx.status_code = 400;
                     return;
@@ -259,7 +272,10 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
 
         /// Exchange a one-time SAML ticket for the normal platform JWT.
         fn exchange(ctx: *http.Context) !void {
-            const self = selfFrom(ctx);
+            const self = selfFrom(ctx) catch {
+                ctx.status_code = 500;
+                return;
+            };
             const Req = struct { ticket: []const u8 };
             const req = ctx.bindJsonLoose(Req) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
