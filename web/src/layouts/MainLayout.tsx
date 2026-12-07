@@ -286,6 +286,13 @@ function MainLayout(props: { children?: JSX.Element }) {
             >
               {t('nav.domains')}
             </A>
+            <A
+              href={ROUTE_PATH.instances}
+              class="block rounded-lg px-3 py-2 text-sm hover:bg-base-300 [&.active]:bg-primary [&.active]:text-primary-content"
+              activeClass="active"
+            >
+              {t('nav.instances')}
+            </A>
           </Show>
           <A
             href={ROUTE_PATH.files}

@@ -278,3 +278,26 @@ pub fn verifyReferences(a: std.mem.Allocator, doc: *const xml.Node) ReferenceErr
         if (!std.crypto.timing_safe.eql([32]u8, expected, actual)) return error.DigestMismatch;
     }
 }
+
+test "dsig: rejects signature wrapping and malformed structures" {
+    const a = std.testing.allocator;
+    const ds = "xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"";
+    // Two signatures anywhere in the document are refused.
+    const two = "<Response " ++ ds ++ "><ds:Signature/><ds:Signature/></Response>";
+    var d1 = xml.parse(a, two, .{}) catch return error.ParseFailed;
+    defer d1.deinit();
+    try std.testing.expectError(error.MultipleSignatures, verifySignature(a, d1.root, &.{}, false));
+    // Missing SignedInfo is refused.
+    const missing = "<Response " ++ ds ++ "><ds:Signature/></Response>";
+    var d2 = xml.parse(a, missing, .{}) catch return error.ParseFailed;
+    defer d2.deinit();
+    try std.testing.expectError(error.MalformedSignature, verifySignature(a, d2.root, &.{}, false));
+    // Unsupported c14n algorithm is refused before crypto.
+    const bad_c14n = "<Response " ++ ds ++ "><ds:Signature><ds:SignedInfo>" ++
+        "<ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"/>" ++
+        "<ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"/>" ++
+        "</ds:SignedInfo></ds:Signature></Response>";
+    var d3 = xml.parse(a, bad_c14n, .{}) catch return error.ParseFailed;
+    defer d3.deinit();
+    try std.testing.expectError(error.UnsupportedTransform, verifySignature(a, d3.root, &.{}, false));
+}

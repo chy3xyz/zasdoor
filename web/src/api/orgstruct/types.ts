@@ -48,3 +48,30 @@ export interface CreateDomainResult {
 export interface VerifyDomainRequest {
   token: string;
 }
+
+export interface InstanceItem {
+  id: number;
+  name: string;
+  display_name: string;
+  global_domain: string;
+  active: boolean;
+  config_json: string;
+  signing_key_ref: string;
+  created_at: number;
+}
+
+export interface CreateInstanceRequest {
+  name: string;
+  display_name?: string;
+  global_domain?: string;
+  config_json?: string;
+  signing_key_ref?: string;
+}
+
+export interface UpdateInstanceRequest {
+  display_name?: string;
+  global_domain?: string;
+  config_json?: string;
+  signing_key_ref?: string;
+  active?: boolean;
+}

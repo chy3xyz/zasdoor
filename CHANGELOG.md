@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Instance management UI**: admin page to list/create/edit/delete instances
+  with validated `config_json` editing (SMTP overrides).
+- **Terraform examples** under `deploy/terraform/` (validated with terraform
+  fmt/init/validate/plan) for bootstrapping organizations, projects, apps,
+  roles and role assignments via the HTTP provider.
+### Added
+
+- **SAML signature-wrapping regression tests**: multiple Signature nodes,
+  missing SignedInfo and non-exclusive c14n algorithms are all refused
+  before any crypto runs.
+### Added
+
 - **SCIM 2.0 user provisioning**: fail-closed `/scim/v2/Users` endpoints with
   hashed bearer tokens, RFC 7644 bodies, userName→email mapping and
   deactivation via token_version bump + IAM session revocation.

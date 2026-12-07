@@ -10,14 +10,19 @@ import {
   groupMemberDetail,
   groupMembers,
   groupsQuery,
+  instanceDetail,
+  instancesQuery,
 } from './path';
 import type {
   CreateDomainRequest,
   CreateDomainResult,
   CreateGroupRequest,
+  CreateInstanceRequest,
   DomainItem,
   GroupItem,
   GroupMember,
+  InstanceItem,
+  UpdateInstanceRequest,
   VerifyDomainRequest,
 } from './types';
 import type { PagedResult } from '../iam/types';
@@ -34,6 +39,11 @@ async function postEnvelope<T>(path: string, body: unknown): Promise<T> {
 
 async function deleteEnvelope<T>(path: string): Promise<T> {
   const { data } = await http.delete<{ code: number; msg: string; data: T }>(path);
+  return unwrapEnvelope(data);
+}
+
+async function putEnvelope<T>(path: string, body: unknown): Promise<T> {
+  const { data } = await http.put<{ code: number; msg: string; data: T }>(path, body);
   return unwrapEnvelope(data);
 }
 
@@ -83,4 +93,24 @@ export async function verifyDomain(id: number, token: string): Promise<DomainIte
 
 export async function deleteDomain(id: number): Promise<void> {
   await deleteEnvelope<null>(domainDetail(id));
+}
+
+export async function listInstances(page: number, pageSize: number): Promise<PagedResult<InstanceItem>> {
+  return getEnvelope<PagedResult<InstanceItem>>(instancesQuery(page, pageSize));
+}
+
+export async function getInstance(id: number): Promise<InstanceItem> {
+  return getEnvelope<InstanceItem>(instanceDetail(id));
+}
+
+export async function createInstance(body: CreateInstanceRequest): Promise<{ id: number }> {
+  return postEnvelope<{ id: number }>(ORGSTRUCT_PATH.instances, body);
+}
+
+export async function updateInstance(id: number, body: UpdateInstanceRequest): Promise<void> {
+  await putEnvelope<null>(instanceDetail(id), body);
+}
+
+export async function deleteInstance(id: number): Promise<void> {
+  await deleteEnvelope<null>(instanceDetail(id));
 }

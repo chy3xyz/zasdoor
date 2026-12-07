@@ -26,5 +26,6 @@ export const ROUTE_PATH = {
   roles: '/iam/roles',
   groups: '/iam/groups',
   domains: '/iam/domains',
+  instances: '/iam/instances',
   notFound: '/404',
 } as const;

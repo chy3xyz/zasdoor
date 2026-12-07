@@ -49,6 +49,7 @@ const Sessions = lazy(() => import('#ui/pages/Sessions'));
 const Roles = lazy(() => import('#ui/pages/Roles'));
 const Groups = lazy(() => import('#ui/pages/Groups'));
 const Domains = lazy(() => import('#ui/pages/Domains'));
+const Instances = lazy(() => import('#ui/pages/Instances'));
 const NotFound = lazy(() => import('#ui/pages/NotFound'));
 
 function BootFallback() {
@@ -305,6 +306,14 @@ if (root) {
             component={() => (
               <AdminGate>
                 <Domains />
+              </AdminGate>
+            )}
+          />
+          <Route
+            path={ROUTE_PATH.instances}
+            component={() => (
+              <AdminGate>
+                <Instances />
               </AdminGate>
             )}
           />
