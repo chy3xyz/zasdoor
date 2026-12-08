@@ -139,17 +139,19 @@ pub const Store = struct {
 /// Middleware that limits by client IP (X-Real-IP > X-Forwarded-For > remote),
 /// namespaced by scope. Uses ctx.io wall clock; when ctx.io is absent the
 /// request is rejected (fail-closed). DB errors also reject (429).
-pub fn shared(scope: []const u8, store: *Store, max: u32, window_seconds: i64) http.Middleware {
+pub fn sharedWithTrust(scope: []const u8, store: *Store, max: u32, window_seconds: i64, trust_headers: bool) http.Middleware {
     const Config = struct {
         var scope_name: []const u8 = "";
         var limiter: *Store = undefined;
         var max_requests: u32 = 0;
         var window_secs: i64 = 0;
+        var trust_fwd: bool = true;
     };
     Config.scope_name = scope;
     Config.limiter = store;
     Config.max_requests = max;
     Config.window_secs = window_seconds;
+    Config.trust_fwd = trust_headers;
 
     return .{
         .func = struct {
@@ -158,7 +160,7 @@ pub fn shared(scope: []const u8, store: *Store, max: u32, window_seconds: i64) h
                     try ctx.sendErrorResponse(429, 429, "请求过于频繁，请稍后再试");
                     return;
                 };
-                const ip = http.RequestUtil.getRealIp(ctx);
+                const ip = if (Config.trust_fwd) http.RequestUtil.getRealIp(ctx) else "unknown";
                 // Local health probes / Testkit dispatch have no real client IP;
                 // do not let a shared "unknown" bucket lock them out.
                 if (ip.len == 0 or std.mem.eql(u8, ip, "unknown")) {

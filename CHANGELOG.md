@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - 2026-10-18
 
+### Changed
+
+- **Signed consent tokens**: `/oauth/authorize` issues an HMAC-signed, 5-minute
+  consent token bound to user+client+scope; approval requires that token
+  instead of a client-supplied boolean. The legacy `consent_granted` parameter
+  is no longer accepted.
+- **Proxy-header trust knob**: `ZASDOOR_TRUST_PROXY_HEADERS=false` stops
+  per-IP rate limiting from trusting client-supplied X-Real-IP/Forwarded-For.
 ### Security
 
 - **OAuth authorization-code client binding**: code exchange now requires

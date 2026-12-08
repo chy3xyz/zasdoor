@@ -45,8 +45,10 @@
 2. 前端生成 `code_verifier`(随机串)与 `code_challenge`(S256:base64url(sha256(verifier)),或 plain)。
 3. 跳转 `/oauth/authorize?client_id=...&redirect_uri=...&response_type=code&scope=openid%20profile&code_challenge=...&code_challenge_method=S256`。
 4. 若该用户尚未同意这些 scope,服务端返回同意请求而非授权码:
-   `200 {"code":0,"msg":"consent_required","data":{"consent_required":true,"scopes":[...]}}`;
-   用户确认后重放同一请求并带 `consent_granted=true`(query 或 form),服务端记录同意再发 code。
+   `200 {"code":0,"msg":"consent_required","data":{"consent_required":true,"scopes":[...],"consent_token":"..."}}`。
+   `consent_token` 是 5 分钟内有效、HMAC 签名且绑定(user, client, scope)的一次性凭据;
+   用户确认后重放同一请求并带 `consent_token=<token>`(query 或 form),服务端验签后才记录同意并发 code。
+   `consent_granted=true` 已不再接受。
 5. 同意已覆盖(或刚授予)→ 302 回 `redirect_uri?code=xxx`;未登录 → 302 到登录页,成功后继续。
 6. 后端 `POST /oauth/token`(form):`grant_type=authorization_code&code=xxx&redirect_uri=...&code_verifier=...` + `client_id` / `client_secret`(Basic 或 form)。
 7. 响应:`{ access_token, token_type: "Bearer", expires_in, id_token?, refresh_token? }`;

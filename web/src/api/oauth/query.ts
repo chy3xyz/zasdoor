@@ -16,6 +16,7 @@ export interface ConsentRequiredResult {
   data: {
     consent_required: true;
     scopes: string[];
+    consent_token?: string;
   };
 }
 
@@ -32,7 +33,7 @@ export interface AuthorizeRedirect {
 }
 
 export type AuthorizeResult =
-  | { kind: 'consent_required'; scopes: string[]; params: AuthorizeParams }
+  | { kind: 'consent_required'; scopes: string[]; consentToken: string; params: AuthorizeParams }
   | { kind: 'redirect'; url: string; params: AuthorizeParams }
   | { kind: 'error'; message: string; params: AuthorizeParams };
 
@@ -73,10 +74,10 @@ function errorMessage(error: unknown): string {
  */
 export async function requestAuthorization(
   params: AuthorizeParams,
-  consentGranted: boolean,
+  consentToken?: string,
 ): Promise<AuthorizeResult> {
   const query = new URLSearchParams(params);
-  if (consentGranted) query.set('consent_granted', 'true');
+  if (consentToken) query.set('consent_token', consentToken);
   const url = OAUTH_PATH.authorize + '?' + query.toString();
 
   let response: AxiosResponse<unknown>;
@@ -93,7 +94,7 @@ export async function requestAuthorization(
 
   const body = response.data;
   if (isConsentRequired(body)) {
-    return { kind: 'consent_required', scopes: body.data.scopes ?? [], params };
+    return { kind: 'consent_required', scopes: body.data.scopes ?? [], consentToken: typeof body.data.consent_token === 'string' ? body.data.consent_token : '', params };
   }
 
   // A 302 usually arrives with an empty body and a Location header. Axios may
@@ -130,5 +131,6 @@ export function consentPageUrl(result: AuthorizeResult): string | null {
   if (result.scopes.length > 0 && !query.get('scope')) {
     query.set('scope', result.scopes.join(' '));
   }
+  if (result.consentToken) query.set('consent_token', result.consentToken);
   return ROUTE_PATH.oauthConsent + '?' + query.toString();
 }

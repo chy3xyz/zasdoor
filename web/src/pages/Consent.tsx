@@ -120,7 +120,8 @@ function Consent() {
     setError(null);
     setBusy(true);
     try {
-      const result = await requestAuthorization(authorizeParams(), true);
+      const params = authorizeParams();
+      const result = await requestAuthorization(params, params.consent_token);
       if (result.kind === 'redirect') {
         setDone(true);
         goBack(result.url);

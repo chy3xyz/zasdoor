@@ -486,7 +486,7 @@ pub fn main(init: std.process.Init) !void {
     try server.addMiddleware(zmodu.http.tracingMiddleware());
     var otlp_exporter = otlp.Exporter.init(allocator, io, .{ .endpoint = cfg.otlp_endpoint, .service_name = cfg.otlp_service_name });
     try server.addMiddleware(otlp.middleware(&otlp_exporter));
-    try server.addMiddleware(rate_limit_db.shared("global", &rate_limit_store, 600, 60));
+    try server.addMiddleware(rate_limit_db.sharedWithTrust("global", &rate_limit_store, 600, 60, cfg.trust_proxy_headers));
     try server.addMiddleware(metrics.middleware());
     try server.addMiddleware(try sec_headers.securityHeaders());
     try server.addMiddleware(access_log.middleware());

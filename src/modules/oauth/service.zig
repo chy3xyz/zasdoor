@@ -245,6 +245,46 @@ pub const OAuthService = struct {
     ///   is minted (no silent issuance).
     /// * When `consent_granted` is true the consent is upserted first, then
     ///   the code is issued.
+    /// Issue a short-lived, signed consent token binding user + client + scope.
+    pub fn issueConsentToken(self: *OAuthService, user_id: i64, client_id: []const u8, scope: []const u8) OAuthError![]const u8 {
+        const exp = self.now() + 300;
+        const msg = std.fmt.allocPrint(self.allocator, "{d}|{s}|{s}|{d}", .{ user_id, client_id, scope, exp }) catch return error.ServerError;
+        defer self.allocator.free(msg);
+        var mac: [32]u8 = undefined;
+        std.crypto.auth.hmac.sha2.HmacSha256.create(&mac, msg, self.sec.module.jwt_secret);
+        const exp_s = std.fmt.allocPrint(self.allocator, "{d}", .{exp}) catch return error.ServerError;
+        defer self.allocator.free(exp_s);
+        const out = self.allocator.alloc(u8, 64 + 1 + exp_s.len) catch return error.ServerError;
+        errdefer self.allocator.free(out);
+        const hexchars = "0123456789abcdef";
+        for (mac, 0..) |b, i| {
+            out[i * 2] = hexchars[b >> 4];
+            out[i * 2 + 1] = hexchars[b & 0xf];
+        }
+        out[64] = '|';
+        @memcpy(out[65..], exp_s);
+        return out;
+    }
+
+    /// Verify a consent token against the supplied user/client/scope and clock.
+    pub fn verifyConsentToken(self: *OAuthService, ct: []const u8, user_id: i64, client_id: []const u8, scope: []const u8) bool {
+        const sep = std.mem.indexOfScalar(u8, ct, '|') orelse return false;
+        if (sep != 64) return false;
+        const exp = std.fmt.parseInt(i64, ct[65..], 10) catch return false;
+        if (exp < self.now()) return false;
+        const msg = std.fmt.allocPrint(self.allocator, "{d}|{s}|{s}|{d}", .{ user_id, client_id, scope, exp }) catch return false;
+        defer self.allocator.free(msg);
+        var mac: [32]u8 = undefined;
+        std.crypto.auth.hmac.sha2.HmacSha256.create(&mac, msg, self.sec.module.jwt_secret);
+        var expected: [64]u8 = undefined;
+        const hexchars = "0123456789abcdef";
+        for (mac, 0..) |b, i| {
+            expected[i * 2] = hexchars[b >> 4];
+            expected[i * 2 + 1] = hexchars[b & 0xf];
+        }
+        return std.crypto.timing_safe.eql([64]u8, expected, ct[0..64].*);
+    }
+
     pub fn authorizeWithConsent(
         self: *OAuthService,
         client_id: []const u8,
@@ -1025,4 +1065,20 @@ test "oauth: JSON string escaping prevents claim injection" {
     defer buf.deinit(a);
     try appendJsonString(&buf, a, "x\",\"admin\":\"true");
     try std.testing.expectEqualStrings("\"x\\\",\\\"admin\\\":\\\"true\"", buf.items);
+}
+
+test "oauth: consent token is bound to user/client/scope and expires" {
+    const a = std.testing.allocator;
+    var iam_store = @import("../iam/persistence.zig").IamStore.init(a, undefined);
+    var user_store = @import("../user/persistence.zig").UserStore.init(a, undefined);
+    var sec = zmodu.security.AppSecurity.init(a, std.testing.io, .{ .jwt_secret = "consent-test-secret" });
+    var users = user_svc.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
+    var iam_svc = iam.IamService.init(a, std.testing.io, &iam_store, &sec);
+    var svc = OAuthService.init(a, std.testing.io, &iam_svc, &users, &sec, "http://localhost");
+    const ct = try svc.issueConsentToken(42, "client-x", "openid profile");
+    defer a.free(ct);
+    try std.testing.expect(svc.verifyConsentToken(ct, 42, "client-x", "openid profile"));
+    try std.testing.expect(!svc.verifyConsentToken(ct, 43, "client-x", "openid profile"));
+    try std.testing.expect(!svc.verifyConsentToken(ct, 42, "client-y", "openid profile"));
+    try std.testing.expect(!svc.verifyConsentToken(ct, 42, "client-x", "openid profile admin"));
 }

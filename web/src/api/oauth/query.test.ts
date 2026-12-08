@@ -13,6 +13,7 @@ describe('consentPageUrl', () => {
     const result: AuthorizeResult = {
       kind: 'consent_required',
       scopes: ['openid', 'email'],
+      consentToken: 'signed-token',
       params: {
         client_id: 'my-app',
         redirect_uri: 'https://client.example/cb',
@@ -33,6 +34,7 @@ describe('consentPageUrl', () => {
     const url = consentPageUrl({
       kind: 'consent_required',
       scopes: ['openid', 'profile'],
+      consentToken: '',
       params: { client_id: 'app', redirect_uri: 'https://client/cb' },
     });
     const parsed = new URL(url!, 'http://localhost');

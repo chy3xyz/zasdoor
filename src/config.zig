@@ -74,6 +74,9 @@ pub const Config = struct {
     /// OTLP/HTTP JSON collector endpoint; empty disables span export.
     otlp_endpoint: []const u8 = "",
     otlp_service_name: []const u8 = "zasdoor",
+    /// Trust X-Real-IP/X-Forwarded-For for per-IP rate limiting. Only enable
+    /// behind a trusted proxy that strips client-supplied copies.
+    trust_proxy_headers: bool = true,
 
     pub fn fromEnv(environ: *const std.process.Environ.Map) Config {
         var cfg: Config = .{};
@@ -116,6 +119,7 @@ pub const Config = struct {
         cfg.password_argon2id = parseBool(environ.get("ZASDOOR_PASSWORD_ARGON2ID") orelse "false", false);
         cfg.otlp_endpoint = environ.get("ZASDOOR_OTLP_ENDPOINT") orelse "";
         cfg.otlp_service_name = environ.get("ZASDOOR_OTLP_SERVICE_NAME") orelse "zasdoor";
+        cfg.trust_proxy_headers = parseBool(environ.get("ZASDOOR_TRUST_PROXY_HEADERS") orelse "true", true);
         return cfg;
     }
 

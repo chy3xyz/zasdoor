@@ -189,7 +189,7 @@ pub fn OAuthApi(comptime Service: type, comptime UserService: type) type {
             const code_challenge = ctx.queryParam("code_challenge");
             const code_challenge_method = ctx.queryParam("code_challenge_method");
 
-            const consent_granted = truthyParam(ctx.formValue("consent_granted") orelse ctx.queryParam("consent_granted"));
+            const provided_consent = ctx.formValue("consent_token") orelse ctx.queryParam("consent_token") orelse "";
 
             // Resolve the currently-authenticated user, if any. For a first
             // implementation, a Bearer token identifies the user (resource-owner
@@ -209,7 +209,7 @@ pub fn OAuthApi(comptime Service: type, comptime UserService: type) type {
                 code_challenge,
                 code_challenge_method,
                 user_id,
-                consent_granted,
+                provided_consent.len > 0 and self.svc.verifyConsentToken(provided_consent, user_id, client_id, scope),
             ) catch |err| {
                 try self.oauthErrorFrom(ctx, err);
                 return;
@@ -219,7 +219,9 @@ pub fn OAuthApi(comptime Service: type, comptime UserService: type) type {
                 .consent_required => |cr| {
                     // Envelope consent challenge: retry with consent_granted=true.
                     defer ctx.allocator.free(cr.scopes);
-                    const json = try consentRequiredJson(ctx.allocator, cr.scopes);
+                    const issued_consent = try self.svc.issueConsentToken(user_id, client_id, scope);
+                    defer ctx.allocator.free(issued_consent);
+                    const json = try consentRequiredJson(ctx.allocator, cr.scopes, issued_consent);
                     defer ctx.allocator.free(json);
                     try ctx.json(200, json);
                 },
@@ -615,7 +617,7 @@ fn truthyParam(v: ?[]const u8) bool {
 
 /// Envelope-shaped consent challenge:
 /// {"code":0,"msg":"consent_required","data":{"consent_required":true,"scopes":[...]}}.
-fn consentRequiredJson(a: std.mem.Allocator, scopes: []const u8) ![]const u8 {
+fn consentRequiredJson(a: std.mem.Allocator, scopes: []const u8, consent_token: []const u8) ![]const u8 {
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(a);
     try buf.appendSlice(a, "{\"code\":0,\"msg\":\"consent_required\",\"data\":{\"consent_required\":true,\"scopes\":[");
@@ -628,6 +630,8 @@ fn consentRequiredJson(a: std.mem.Allocator, scopes: []const u8) ![]const u8 {
         try buf.appendSlice(a, s);
         try buf.appendSlice(a, "\"");
     }
-    try buf.appendSlice(a, "]}}");
+    try buf.appendSlice(a, "],\"consent_token\":\"");
+    try service.appendJsonString(&buf, a, consent_token);
+    try buf.appendSlice(a, "}}");
     return buf.toOwnedSlice(a);
 }
