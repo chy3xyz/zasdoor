@@ -245,7 +245,7 @@ pub const IdpService = struct {
         errdefer row.free(self.allocator);
         try validateStateRow(row, now);
         if (row.provider_id != provider_id) return error.UnknownState;
-        try self.store.markFederatedStateUsed(row.id, now);
+        if (!(try self.store.markFederatedStateUsed(row.id, now))) return error.ReusedState;
         return row;
     }
 

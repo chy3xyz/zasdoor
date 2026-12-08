@@ -302,14 +302,17 @@ pub const MfaStore = struct {
         };
     }
 
-    pub fn markFederatedStateUsed(self: *MfaStore, id: i64, now: i64) !void {
+    /// CAS-consume a federated state. Returns false when already used.
+    pub fn markFederatedStateUsed(self: *MfaStore, id: i64, now: i64) !bool {
         const preds = self.client.federated_state.predicates;
         var u = self.client.federated_state.Update();
         defer u.deinit();
         _ = try u.setFieldValue("used", true);
         _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        const id_q = preds.idEQ(.{ .int = id });
+        const unused = preds.usedEQ(.{ .bool = false });
+        _ = try u.Where(.{zent.sql.And(&id_q, &unused)});
+        return (try u.Save()) > 0;
     }
 
     /// Housekeeping: drop states that expired before `now`.

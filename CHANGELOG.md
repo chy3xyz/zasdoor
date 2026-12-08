@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - 2026-10-18
 
+### Security
+
+- **CAS consumption**: authorization codes, federated login states, SAML
+  tickets and SIWE nonces are now consumed with `WHERE used=false` and an
+  affected-row check, closing concurrent double-consume races.
 ### Changed
 
 - **Signed consent tokens**: `/oauth/authorize` issues an HMAC-signed, 5-minute

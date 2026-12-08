@@ -2349,6 +2349,24 @@ test "web3: siweLogin binds wallet then issues JWT (full flow)" {
     // Nonce is single-use: a second login attempt fails on the nonce.
     try std.testing.expectError(error.NonceUnavailable, w3.siweLogin(1, message, sig, "example.com"));
 }
+test "authz: auth code and federated state are CAS-consumed once" {
+    const a = std.testing.allocator;
+    var env = try openMemory(a);
+    defer env.deinit();
+    var iam_store = iam.persistence.IamStore.init(a, env.client);
+    var mfa_store = mfa.persistence.MfaStore.init(a, env.client);
+    const now: i64 = 1_000;
+    const id = try iam_store.createAuthCode(1, 7, 42, "hash", "https://app/cb", "openid", "", "", "", now + 60, now);
+    try std.testing.expect(try iam_store.consumeAuthCode(id, now));
+    try std.testing.expect(!(try iam_store.consumeAuthCode(id, now + 1)));
+    const state_id = try mfa_store.createFederatedState(1, 7, "cas-state", "/", now + 60, now);
+    _ = state_id;
+    const row = (try mfa_store.findFederatedState("cas-state")).?;
+    defer row.free(a);
+    try std.testing.expect(try mfa_store.markFederatedStateUsed(row.id, now));
+    try std.testing.expect(!(try mfa_store.markFederatedStateUsed(row.id, now + 1)));
+}
+
 // ── Module-level and cross-module test suites ──────────────────────────────
 test {
     _ = @import("modules/oauth/tests.zig");

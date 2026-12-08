@@ -195,8 +195,10 @@ pub const WalletStore = struct {
         var u = self.client.siwe_nonce.Update();
         defer u.deinit();
         _ = try u.setFieldValue("used", true);
-        _ = try u.Where(.{preds.idEQ(.{ .int = row_copy.id })});
-        _ = try u.Save();
+        const id_q = preds.idEQ(.{ .int = row_copy.id });
+        const unused = preds.usedEQ(.{ .bool = false });
+        _ = try u.Where(.{zent.sql.And(&id_q, &unused)});
+        if ((try u.Save()) == 0) return null; // lost the race
         row_copy.used = true;
         return try self.dupNonce(row_copy);
     }

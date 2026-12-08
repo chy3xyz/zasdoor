@@ -213,10 +213,14 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                     ctx.status_code = 400;
                     return;
                 }
-                self.mfa_store.markFederatedStateUsed(st.id, zmodu.time.wallClockSeconds(self.svc.io)) catch {
+                const consumed = self.mfa_store.markFederatedStateUsed(st.id, zmodu.time.wallClockSeconds(self.svc.io)) catch {
                     ctx.status_code = 500;
                     return;
                 };
+                if (!consumed) {
+                    ctx.status_code = 400; // concurrent login already consumed the state
+                    return;
+                }
             }
 
             var facts = self.svc.extractAssertion(doc.root, &cfg) catch {

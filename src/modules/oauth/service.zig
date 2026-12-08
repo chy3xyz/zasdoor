@@ -460,7 +460,7 @@ pub const OAuthService = struct {
             }
         }
 
-        self.iam_svc.store.consumeAuthCode(code_row.id, self.now()) catch {};
+        if (!(self.iam_svc.store.consumeAuthCode(code_row.id, self.now()) catch return error.InvalidGrant)) return error.InvalidGrant;
 
         // Bind the code to its client. Confidential clients authenticate with
         // their secret; public clients are allowed only with PKCE.

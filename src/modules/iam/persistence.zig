@@ -996,14 +996,18 @@ pub const IamStore = struct {
         return try self.dupAuthCode(e);
     }
 
-    pub fn consumeAuthCode(self: *IamStore, id: i64, now: i64) !void {
+    /// CAS-consume an authorization code. Returns false when another request
+    /// already consumed it (used_at != 0).
+    pub fn consumeAuthCode(self: *IamStore, id: i64, now: i64) !bool {
         const preds = self.client.authorization_code.predicates;
         var u = self.client.authorization_code.Update();
         defer u.deinit();
         _ = try u.setFieldValue("used_at", now);
         _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        const unused = preds.used_atEQ(.{ .int = 0 });
+        const id_q = preds.idEQ(.{ .int = id });
+        _ = try u.Where(.{zent.sql.And(&id_q, &unused)});
+        return (try u.Save()) > 0;
     }
 
     pub fn purgeExpiredAuthCodes(self: *IamStore, now: i64) !void {
