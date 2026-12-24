@@ -25,8 +25,8 @@ pub fn Web3Api(comptime Service: type, comptime UserService: type) type {
             try group.post("/web3/siwe/verify", siweVerify, @ptrCast(@alignCast(self)));
 
             var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.users.sec.module));
-            g = try g.use(authorize_mw.enforce());
             g = try g.use(mw.tokenVersionGuard(self.users.sec, self.users.store));
+            g = try g.use(authorize_mw.enforce());
             try g.post("/web3/wallet/bind", bindWallet, @ptrCast(@alignCast(self)));
             try g.get("/web3/wallets", listWallets, @ptrCast(@alignCast(self)));
             try g.get("/web3/did/resolve", resolveDid, @ptrCast(@alignCast(self)));

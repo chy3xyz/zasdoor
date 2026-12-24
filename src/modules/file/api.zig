@@ -46,8 +46,8 @@ pub fn FileApi(comptime Service: type, comptime UserService: type) type {
 
         pub fn registerRoutes(self: *Self, group: anytype) !void {
             var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.user_svc.sec.module));
-            g = try g.use(authorize_mw.enforce());
             g = try g.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
+            g = try g.use(authorize_mw.enforce());
             try g.post("/files", upload, @ptrCast(@alignCast(self)));
             try g.get("/files", list, @ptrCast(@alignCast(self)));
             try g.get("/files/{id}", download, @ptrCast(@alignCast(self)));

@@ -42,6 +42,9 @@ pub fn enforce() http.Middleware {
                     .{
                         .tenant_id = mw.authTenantId(ctx),
                         .now = if (ctx.io) |io| zmodu.time.wallClockSeconds(io) else 0,
+                        // Skip DB decision-log writes for ordinary requests that
+                        // hit no explicit policy or role rule.
+                        .record_unknown = false,
                     },
                 ) catch {
                     try ctx.sendErrorResponse(500, 500, "服务器内部错误");

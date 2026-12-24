@@ -6,6 +6,7 @@ const zmodu = @import("zmodu");
 const http = zmodu.http;
 const mw = @import("../../middleware/auth.zig");
 const user_svc = @import("../user/service.zig");
+const audit_svc = @import("../audit/service.zig");
 const service = @import("service.zig");
 
 pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
@@ -13,9 +14,15 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
         const Self = @This();
         svc: *Service,
         user_svc: *UserService,
+        audit: ?*audit_svc.AuditService = null,
 
         pub fn init(svc: *Service, users: *UserService) Self {
             return .{ .svc = svc, .user_svc = users };
+        }
+
+        fn recordAudit(self: *Self, ctx: *http.Context, tenant_id: i64, actor_id: i64, action: []const u8, target_id: i64, detail: []const u8) void {
+            const a = self.audit orelse return;
+            a.log(actor_id, "admin", action, "authz_policy", target_id, detail, http.RequestUtil.getRealIp(ctx), true, tenant_id);
         }
 
         pub fn registerRoutes(self: *Self, group: anytype) !void {
@@ -29,7 +36,9 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
             try g.get("/iam/authz/decisions", listDecisions, @ptrCast(@alignCast(self)));
         }
 
-        fn requireAdmin(self: *Self, ctx: *http.Context) !?i64 {
+        const Caller = struct { uid: i64, admin: bool, tenant_id: i64 };
+
+        fn requireCaller(self: *Self, ctx: *http.Context) !?Caller {
             const uid = mw.authUserId(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return null;
@@ -43,11 +52,16 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
                 return null;
             };
             defer row.free(self.user_svc.store.allocator);
-            if (!row.admin) {
+            return .{ .uid = uid, .admin = row.admin, .tenant_id = row.tenant_id };
+        }
+
+        fn requireAdmin(self: *Self, ctx: *http.Context) !?Caller {
+            const caller = (try self.requireCaller(ctx)) orelse return null;
+            if (!caller.admin) {
                 try ctx.sendErrorResponse(403, 403, "需要管理员权限");
                 return null;
             }
-            return uid;
+            return caller;
         }
 
         /// Condition must be empty or a JSON object with org_id/project_id/
@@ -83,6 +97,7 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
 
         fn check(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+            const caller = (try self.requireCaller(ctx)) orelse return;
             const req = ctx.bindJsonLoose(CheckReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
@@ -90,10 +105,21 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
             defer ctx.allocator.free(req.resource);
             defer ctx.allocator.free(req.action);
 
+            if (!caller.admin and req.subject_id != caller.uid) {
+                try ctx.sendErrorResponse(403, 403, "无权查询其他用户的授权状态");
+                return;
+            }
+            if (req.tenant_id) |tid| {
+                if (tid != caller.tenant_id) {
+                    try ctx.sendErrorResponse(403, 403, "无权跨租户查询授权状态");
+                    return;
+                }
+            }
+
             const context = service.AuthContext{
                 .project_id = req.project_id,
                 .resource_id = req.resource_id,
-                .tenant_id = req.tenant_id,
+                .tenant_id = caller.tenant_id,
                 .now = zmodu.time.wallClockSeconds(self.user_svc.io),
             };
             const info = self.svc.authorizeDetailed(req.subject_id, req.resource, req.action, context) catch {
@@ -178,12 +204,12 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
 
         fn listPolicies(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            _ = (try requireAdmin(self, ctx)) orelse return;
+            const actor = (try requireAdmin(self, ctx)) orelse return;
             const store = self.svc.policyStore() orelse {
                 try ctx.sendErrorResponse(500, 500, "策略存储未初始化");
                 return;
             };
-            const rows = store.listPolicies() catch {
+            const rows = store.listPoliciesForTenant(actor.tenant_id) catch {
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
@@ -215,13 +241,19 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
 
         fn createPolicy(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            _ = (try requireAdmin(self, ctx)) orelse return;
+            const actor = (try requireAdmin(self, ctx)) orelse return;
             const req = ctx.bindJsonLoose(PolicyReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
             };
             defer freePolicyReq(ctx, req);
 
+            if (req.tenant_id) |tid| {
+                if (tid != actor.tenant_id) {
+                    try ctx.sendErrorResponse(403, 403, "无权为其他租户创建策略");
+                    return;
+                }
+            }
             if (!std.mem.eql(u8, req.effect, "allow") and !std.mem.eql(u8, req.effect, "deny")) {
                 try ctx.sendErrorResponse(400, 400, "effect 只能是 allow 或 deny");
                 return;
@@ -239,7 +271,7 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
                 return;
             };
             const id = store.createPolicy(
-                req.tenant_id orelse 1,
+                actor.tenant_id,
                 req.name,
                 req.effect,
                 req.subject,
@@ -253,12 +285,13 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
+            self.recordAudit(ctx, actor.tenant_id, actor.uid, "authz.policy.create", id, req.name);
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "策略已创建", .data = .{ .id = id } });
         }
 
         fn updatePolicy(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            _ = (try requireAdmin(self, ctx)) orelse return;
+            const actor = (try requireAdmin(self, ctx)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的策略 ID");
                 return;
@@ -285,7 +318,7 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(500, 500, "策略存储未初始化");
                 return;
             };
-            const ok = store.updatePolicy(id, .{
+            const ok = store.updatePolicyForTenant(id, actor.tenant_id, .{
                 .name = req.name,
                 .effect = req.effect,
                 .subject = req.subject,
@@ -302,12 +335,13 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(404, 404, "策略不存在");
                 return;
             }
+            self.recordAudit(ctx, actor.tenant_id, actor.uid, "authz.policy.update", id, req.name orelse "");
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "策略已更新", .data = null });
         }
 
         fn deletePolicy(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            _ = (try requireAdmin(self, ctx)) orelse return;
+            const actor = (try requireAdmin(self, ctx)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的策略 ID");
                 return;
@@ -316,7 +350,7 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(500, 500, "策略存储未初始化");
                 return;
             };
-            const removed = store.deletePolicy(id) catch {
+            const removed = store.deletePolicyForTenant(id, actor.tenant_id) catch {
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
@@ -324,6 +358,7 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(404, 404, "策略不存在");
                 return;
             }
+            self.recordAudit(ctx, actor.tenant_id, actor.uid, "authz.policy.delete", id, "");
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "已删除", .data = null });
         }
 
@@ -341,12 +376,12 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
 
         fn listDecisions(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            _ = (try requireAdmin(self, ctx)) orelse return;
+            const actor = (try requireAdmin(self, ctx)) orelse return;
             const store = self.svc.policyStore() orelse {
                 try ctx.sendErrorResponse(500, 500, "策略存储未初始化");
                 return;
             };
-            const rows = store.listDecisions(100) catch {
+            const rows = store.listDecisionsForTenant(actor.tenant_id, 100) catch {
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };

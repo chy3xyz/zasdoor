@@ -55,6 +55,11 @@ pub const SamlService = struct {
 
     /// Raw-DEFLATE + base64 of an AuthnRequest (Redirect binding).
     pub fn buildAuthnRequest(self: *SamlService, sso_url: []const u8, request_id: []const u8, now: i64, name_id_format: []const u8) ![]u8 {
+        return self.buildAuthnRequestForProvider(1, sso_url, request_id, now, name_id_format);
+    }
+
+    /// Raw-DEFLATE + base64 of an AuthnRequest targeting `/saml/{provider_id}/acs`.
+    pub fn buildAuthnRequestForProvider(self: *SamlService, provider_id: i64, sso_url: []const u8, request_id: []const u8, now: i64, name_id_format: []const u8) ![]u8 {
         const a = self.allocator;
         var out = std.ArrayList(u8).empty;
         defer out.deinit(a);
@@ -67,7 +72,7 @@ pub const SamlService = struct {
         try appendEscaped(&out, a, sso_url);
         try out.appendSlice(a, "\" ProtocolBinding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\" AssertionConsumerServiceURL=\"");
         try appendEscaped(&out, a, self.app_host);
-        try out.appendSlice(a, "/saml/1/acs\"><saml:Issuer>");
+        try out.print(a, "/saml/{d}/acs\"><saml:Issuer>", .{provider_id});
         try appendEscaped(&out, a, self.sp_entity_id);
         try out.appendSlice(a, "</saml:Issuer>");
         if (name_id_format.len > 0 and !std.mem.eql(u8, name_id_format, "unspecified")) {

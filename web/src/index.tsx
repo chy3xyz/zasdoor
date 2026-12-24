@@ -30,6 +30,10 @@ const ForgotPassword = lazy(() => import('#ui/pages/ForgotPassword'));
 const ResetPassword = lazy(() => import('#ui/pages/ResetPassword'));
 const VerifyEmail = lazy(() => import('#ui/pages/VerifyEmail'));
 const Consent = lazy(() => import('#ui/pages/Consent'));
+const DeviceVerify = lazy(() => import('#ui/pages/DeviceVerify'));
+const SamlComplete = lazy(() => import('#ui/pages/SamlComplete'));
+const ScimTokens = lazy(() => import('#ui/pages/ScimTokens'));
+const AuthzPolicies = lazy(() => import('#ui/pages/AuthzPolicies'));
 const Users = lazy(() => import('#ui/pages/Users'));
 const Tasks = lazy(() => import('#ui/pages/Tasks'));
 const Files = lazy(() => import('#ui/pages/Files'));
@@ -178,6 +182,22 @@ if (root) {
             </AuthLayout>
           )}
         />
+        <Route
+          path={ROUTE_PATH.oauthDevice}
+          component={() => (
+            <AuthLayout>
+              <DeviceVerify />
+            </AuthLayout>
+          )}
+        />
+        <Route
+          path={ROUTE_PATH.samlComplete}
+          component={() => (
+            <AuthLayout>
+              <SamlComplete />
+            </AuthLayout>
+          )}
+        />
         <Route path={ROUTE_PATH.root} component={Protected}>
           <Route
             path={ROUTE_PATH.dashboard}
@@ -314,6 +334,22 @@ if (root) {
             component={() => (
               <AdminGate>
                 <Instances />
+              </AdminGate>
+            )}
+          />
+          <Route
+            path={ROUTE_PATH.authzPolicies}
+            component={() => (
+              <AdminGate>
+                <AuthzPolicies />
+              </AdminGate>
+            )}
+          />
+          <Route
+            path={ROUTE_PATH.scimTokens}
+            component={() => (
+              <AdminGate>
+                <ScimTokens />
               </AdminGate>
             )}
           />

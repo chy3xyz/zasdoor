@@ -6,6 +6,7 @@ const http = zmodu.http;
 const mw = @import("../../middleware/auth.zig");
 const authorize_mw = @import("../../middleware/authorize.zig");
 const user_svc = @import("../user/service.zig");
+const audit_svc = @import("../audit/service.zig");
 const service = @import("service.zig");
 const oauth_jwt = @import("../oauth/jwt.zig");
 
@@ -15,6 +16,7 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
         svc: *Service,
         users: *UserService,
         default_tenant_id: i64,
+        audit: ?*audit_svc.AuditService = null,
 
         pub fn init(svc: *Service, users: *UserService, default_tenant_id: i64) Self {
             return .{ .svc = svc, .users = users, .default_tenant_id = default_tenant_id };
@@ -22,8 +24,8 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
 
         pub fn registerRoutes(self: *Self, group: anytype) !void {
             var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.users.sec.module));
-            g = try g.use(authorize_mw.enforce());
             g = try g.use(mw.tokenVersionGuard(self.users.sec, self.users.store));
+            g = try g.use(authorize_mw.enforce());
             try g.get("/agents", list, @ptrCast(@alignCast(self)));
             try g.post("/agents", create, @ptrCast(@alignCast(self)));
             try g.post("/agents/token/verify", verifyToken, @ptrCast(@alignCast(self)));
@@ -33,8 +35,46 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
             try g.post("/agents/{id}/invoke", invoke, @ptrCast(@alignCast(self)));
         }
 
-        fn requireUser(ctx: *http.Context) ?i64 {
-            return mw.authUserId(ctx);
+        const Caller = struct {
+            uid: i64,
+            admin: bool,
+            tenant_id: i64,
+        };
+
+        fn requireCaller(self: *Self, ctx: *http.Context) !?Caller {
+            const uid = mw.authUserId(ctx) orelse {
+                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
+                return null;
+            };
+            const row_opt = self.users.getUserById(uid) catch {
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return null;
+            };
+            const row = row_opt orelse {
+                try ctx.sendErrorResponse(401, 401, "用户不存在");
+                return null;
+            };
+            defer row.free(self.users.store.allocator);
+            return .{ .uid = uid, .admin = row.admin, .tenant_id = row.tenant_id };
+        }
+
+        /// Fetch agent `{id}` and enforce tenant + ownership/admin isolation.
+        /// Caller owns the returned row and must free it with `self.svc.allocator`.
+        fn loadAuthorizedAgent(self: *Self, ctx: *http.Context, caller: Caller, id: i64) !?service.AgentRow {
+            const row_opt = self.svc.getAgent(id) catch {
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return null;
+            };
+            const row = row_opt orelse {
+                try ctx.sendErrorResponse(404, 404, "Agent 不存在");
+                return null;
+            };
+            if (row.tenant_id != caller.tenant_id or (!caller.admin and row.owner_user_id != caller.uid)) {
+                row.free(self.svc.allocator);
+                try ctx.sendErrorResponse(403, 403, "无权访问该 Agent");
+                return null;
+            }
+            return row;
         }
 
         /// Map an agent-authorization failure to the documented HTTP status:
@@ -73,12 +113,10 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
 
         fn list(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            _ = requireUser(ctx) orelse {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return;
-            };
+            const caller = (try self.requireCaller(ctx)) orelse return;
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
-            var result = self.svc.listAgents(params.page, params.page_size, null) catch |err| {
+            const owner_filter: ?i64 = if (caller.admin) null else caller.uid;
+            var result = self.svc.listAgentsForTenant(params.page, params.page_size, caller.tenant_id, owner_filter) catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
@@ -100,10 +138,7 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
 
         fn create(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            const uid = requireUser(ctx) orelse {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return;
-            };
+            const caller = (try self.requireCaller(ctx)) orelse return;
             const req = ctx.bindJsonLoose(CreateAgentReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
@@ -113,8 +148,8 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
             defer if (req.capabilities) |v| ctx.allocator.free(v);
             defer if (req.scopes) |v| ctx.allocator.free(v);
             const id = self.svc.createAgent(
-                self.default_tenant_id,
-                uid,
+                caller.tenant_id,
+                caller.uid,
                 req.name,
                 req.description orelse "",
                 req.capabilities orelse "[]",
@@ -126,27 +161,20 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
+            if (self.audit) |a| {
+                a.log(caller.uid, "user", "agent.create", "agent", id, req.name, http.RequestUtil.getRealIp(ctx), true, caller.tenant_id);
+            }
             try ctx.jsonStruct(201, .{ .code = 0, .msg = "Agent 已创建", .data = .{ .id = id } });
         }
 
         fn get(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            _ = requireUser(ctx) orelse {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return;
-            };
+            const caller = (try self.requireCaller(ctx)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的 Agent ID");
                 return;
             };
-            const row_opt = self.svc.getAgent(id) catch {
-                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
-                return;
-            };
-            const row = row_opt orelse {
-                try ctx.sendErrorResponse(404, 404, "Agent 不存在");
-                return;
-            };
+            const row = (try self.loadAuthorizedAgent(ctx, caller, id)) orelse return;
             defer row.free(self.svc.allocator);
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = .{
                 .id = row.id,
@@ -161,18 +189,20 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
 
         fn deactivate(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            _ = requireUser(ctx) orelse {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return;
-            };
+            const caller = (try self.requireCaller(ctx)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的 Agent ID");
                 return;
             };
+            const row = (try self.loadAuthorizedAgent(ctx, caller, id)) orelse return;
+            defer row.free(self.svc.allocator);
             self.svc.setActive(id, false) catch {
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
+            if (self.audit) |a| {
+                a.log(caller.uid, if (caller.admin) "admin" else "user", "agent.deactivate", "agent", id, "", http.RequestUtil.getRealIp(ctx), true, caller.tenant_id);
+            }
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "Agent 已停用", .data = null });
         }
 
@@ -180,20 +210,19 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
             ttl: ?i64 = null,
             /// When present, issuance is gated on this capability from the
             /// agent's allow-list. `agent.token.issue` is the conventional
-            /// value for self-service minting. Omitted = trusted admin path.
+            /// value for self-service minting. Omitted = owner/admin path.
             capability: ?[]const u8 = null,
         };
 
         fn issueToken(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            _ = requireUser(ctx) orelse {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return;
-            };
+            const caller = (try self.requireCaller(ctx)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的 Agent ID");
                 return;
             };
+            const row = (try self.loadAuthorizedAgent(ctx, caller, id)) orelse return;
+            defer row.free(self.svc.allocator);
             const req = ctx.bindJsonLoose(IssueTokenReq) catch IssueTokenReq{ .ttl = null, .capability = null };
             defer if (req.capability) |v| ctx.allocator.free(v);
             const ttl = req.ttl orelse 3600;
@@ -206,6 +235,9 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
                     return;
                 };
                 defer self.svc.allocator.free(minted);
+                if (self.audit) |a| {
+                    a.log(caller.uid, if (caller.admin) "admin" else "user", "agent.token.issue", "agent", id, cap, http.RequestUtil.getRealIp(ctx), true, caller.tenant_id);
+                }
                 try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = .{ .access_token = minted, .token_type = "Bearer" } });
                 return;
             }
@@ -219,10 +251,13 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
                 return;
             };
             defer self.svc.allocator.free(tok);
+            if (self.audit) |a| {
+                a.log(caller.uid, if (caller.admin) "admin" else "user", "agent.token.issue", "agent", id, "", http.RequestUtil.getRealIp(ctx), true, caller.tenant_id);
+            }
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = .{ .access_token = tok, .token_type = "Bearer" } });
         }
 
-        /// Mediated execution entry point. The authenticated caller mediates
+        /// Mediated execution entry point. The authenticated owner/admin mediates
         /// an operation on agent `{id}`; the service enforces that agent's
         /// declared capability allow-list and atomically charges the cost
         /// from its per-period budget before returning 200.
@@ -233,14 +268,13 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
 
         fn invoke(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            _ = requireUser(ctx) orelse {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return;
-            };
+            const caller = (try self.requireCaller(ctx)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的 Agent ID");
                 return;
             };
+            const row = (try self.loadAuthorizedAgent(ctx, caller, id)) orelse return;
+            defer row.free(self.svc.allocator);
             const req = ctx.bindJsonLoose(InvokeReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
@@ -255,8 +289,6 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "cost 不能为负数");
                 return;
             }
-            // Enforcement happens on the target agent's delegated authority,
-            // independent of which authenticated caller mediates the invoke.
             const remaining = self.svc.invoke(id, req.capability, cost) catch |err| {
                 try sendAgentError(ctx, err);
                 return;
@@ -268,10 +300,7 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
 
         fn verifyToken(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            _ = requireUser(ctx) orelse {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return;
-            };
+            _ = (try self.requireCaller(ctx)) orelse return;
             const req = ctx.bindJsonLoose(VerifyTokenReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;

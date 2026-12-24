@@ -8241,4 +8241,50 @@ paths:
       responses:
         '204': {description: Deleted}
         '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/scim/tokens:
+    get:
+      tags: [SCIM]
+      summary: List SCIM bearer token metadata for the admin's tenant
+      operationId: GET_api_v1_scim_tokens
+      responses:
+        '200': {description: Token list, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+    post:
+      tags: [SCIM]
+      summary: Mint a new SCIM bearer token (raw secret returned once)
+      operationId: POST_api_v1_scim_tokens
+      responses:
+        '201': {description: Minted token, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+  /api/v1/scim/tokens/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+    delete:
+      tags: [SCIM]
+      summary: Revoke a SCIM bearer token
+      operationId: DELETE_api_v1_scim_tokens_id
+      responses:
+        '200': {description: Revoked, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/mfa/idps/public:
+    get:
+      tags: [MFA]
+      summary: List enabled SSO identity providers for the sign-in screen
+      operationId: GET_api_v1_mfa_idps_public
+      security: []
+      responses:
+        '200': {description: Enabled providers, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+  /api/v1/mfa/idps/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+    put:
+      tags: [MFA]
+      summary: Update an identity provider (admin)
+      operationId: PUT_api_v1_mfa_idps_id
+      responses:
+        '200': {description: Updated, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+        '404': {$ref: '#/components/responses/NotFound'}
+    delete:
+      tags: [MFA]
+      summary: Delete an identity provider (admin)
+      operationId: DELETE_api_v1_mfa_idps_id
+      responses:
+        '200': {description: Deleted, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+        '404': {$ref: '#/components/responses/NotFound'}
 

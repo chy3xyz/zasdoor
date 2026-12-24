@@ -40,9 +40,27 @@ export interface IdpItem {
   enabled: boolean;
 }
 
+export interface PublicIdpItem {
+  id: number;
+  name: string;
+  provider_type: string;
+}
+
 export interface CreateIdpRequest {
   name: string;
   provider_type: string;
-  /** JSON.stringify(IdpConfig) — the API stores this as the config blob. */
+  /** JSON.stringify(IdpConfig | SamlConfig) — the API stores this as the config blob. */
   config: string;
+}
+
+export interface UpdateIdpRequest {
+  name?: string;
+  provider_type?: string;
+  config?: string;
+  enabled?: boolean;
+}
+
+export interface StartIdpLoginResult {
+  authorize_url: string;
+  state: string;
 }

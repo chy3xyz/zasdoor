@@ -603,6 +603,19 @@ pub const UserService = struct {
         s.row.free(self.store.allocator);
     }
 
+    /// Revoke any persisted IAM session row created for `s` and free `s`.
+    /// Used when a first-factor login is aborted (e.g. MFA required or failed).
+    pub fn discardSession(self: *UserService, s: Session) void {
+        if (s.session_id > 0) {
+            if (self.iam_svc) |iam| {
+                iam.revokeSession(s.session_id) catch |err| {
+                    std.log.warn("[user] failed to revoke aborted session {d}: {s}", .{ s.session_id, @errorName(err) });
+                };
+            }
+        }
+        self.freeSession(s);
+    }
+
     /// Issue a session for an already-authenticated user (e.g. after a
     /// successful WebAuthn assertion). Loads the row for admin/tenant claims.
     pub fn issueSessionForUser(self: *UserService, allocator: std.mem.Allocator, id: i64) !Session {

@@ -49,6 +49,16 @@ pub const CacheService = struct {
         return self.manager.get(key);
     }
 
+    /// Thread-safe copy of the cached value allocated with `allocator`.
+    /// Prefer this over `get` under concurrent requests so another writer
+    /// evicting the entry cannot invalidate the returned slice.
+    pub fn getCopy(self: *CacheService, allocator: std.mem.Allocator, key: []const u8) ?[]u8 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const raw = self.manager.get(key) orelse return null;
+        return allocator.dupe(u8, raw) catch null;
+    }
+
     /// Read-through: return the cached value or run `loader` (outside the
     /// lock), store the result and return it.
     pub fn getOrSet(self: *CacheService, key: []const u8, loader: *const fn (allocator: std.mem.Allocator) anyerror![]const u8) ![]const u8 {

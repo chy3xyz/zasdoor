@@ -4,6 +4,7 @@ import { createStore } from 'solid-js/store';
 
 import {
   type AuthUser,
+  exchangeSamlTicket,
   finishPasskeyLogin,
   login as apiLogin,
   logout as apiLogout,
@@ -111,6 +112,29 @@ export function AuthProvider(props: JSX.HTMLAttributes<HTMLElement>) {
         setStore(
           'error',
           err instanceof Error ? err.message : '通行密钥登录失败，请稍后重试',
+        );
+        throw err;
+      }
+    },
+    async samlLogin(ticket) {
+      setStore('error', null);
+      try {
+        const result = await exchangeSamlTicket({ ticket });
+        setAuthToken(result.token);
+        const user = await apiMe();
+        applySession(result.token, user);
+        const target =
+          result.redirect_to &&
+          result.redirect_to.startsWith('/') &&
+          !result.redirect_to.startsWith('//') &&
+          result.redirect_to !== ROUTE_PATH.root
+            ? result.redirect_to
+            : ROUTE_PATH.index;
+        navigate(target, { replace: true });
+      } catch (err) {
+        setStore(
+          'error',
+          err instanceof Error ? err.message : 'SAML 登录失败，请稍后重试',
         );
         throw err;
       }

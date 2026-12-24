@@ -80,6 +80,10 @@ pub const AgentService = struct {
         return self.store.listAgents(page, page_size, owner);
     }
 
+    pub fn listAgentsForTenant(self: *AgentService, page: usize, page_size: usize, tenant_id: ?i64, owner: ?i64) !persist.AgentListResult {
+        return self.store.listAgentsForTenant(page, page_size, tenant_id, owner);
+    }
+
     pub fn setActive(self: *AgentService, id: i64, active: bool) !void {
         try self.store.setActive(id, active, self.now());
     }

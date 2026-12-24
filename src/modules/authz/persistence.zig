@@ -5,6 +5,9 @@ const zent = @import("zent");
 const crud = zent.crud_helpers;
 const model = @import("model.zig");
 const schema = @import("../../schema.zig");
+const cache_svc = @import("../../services/cache.zig");
+
+const enabled_policies_cache_key = "authz:policies:enabled";
 
 const graph = zent.codegen.graph.buildGraph(&.{ model.Policy, model.AuthzDecision });
 pub const infos = graph.types;
@@ -68,9 +71,17 @@ pub const DecisionRow = struct {
 pub const AuthzStore = struct {
     allocator: std.mem.Allocator,
     client: Client,
+    /// Optional shared LRU cache for enabled policies (invalidated on writes).
+    cache: ?*cache_svc.CacheService = null,
 
     pub fn init(allocator: std.mem.Allocator, client: Client) AuthzStore {
         return .{ .allocator = allocator, .client = client };
+    }
+
+    fn invalidatePolicyCache(self: *AuthzStore) void {
+        if (self.cache) |c| {
+            _ = c.remove(enabled_policies_cache_key);
+        }
     }
 
     fn dupPolicy(self: *AuthzStore, e: anytype) !PolicyRow {
@@ -116,13 +127,25 @@ pub const AuthzStore = struct {
         _ = try b.setFieldValue("updated_at", now);
         var row = try b.Save();
         defer zent.codegen.deinitEntity(infos, PolicyInfo, &row, self.allocator);
+        self.invalidatePolicyCache();
         return row.id;
     }
 
     pub fn updatePolicy(self: *AuthzStore, id: i64, patch: PolicyPatch, now: i64) !bool {
+        return self.updatePolicyScoped(id, null, patch, now);
+    }
+
+    pub fn updatePolicyForTenant(self: *AuthzStore, id: i64, tenant_id: i64, patch: PolicyPatch, now: i64) !bool {
+        return self.updatePolicyScoped(id, tenant_id, patch, now);
+    }
+
+    fn updatePolicyScoped(self: *AuthzStore, id: i64, tenant_id: ?i64, patch: PolicyPatch, now: i64) !bool {
         const preds = self.client.policy.predicates;
         var e = (try crud.get(self.client.policy, id)) orelse return false;
         defer zent.codegen.deinitEntity(infos, PolicyInfo, &e, self.allocator);
+        if (tenant_id) |tid| {
+            if (e.tenant_id != tid) return false;
+        }
         var u = self.client.policy.Update();
         defer u.deinit();
         if (patch.name) |v| _ = try u.setFieldValue("name", v);
@@ -136,6 +159,7 @@ pub const AuthzStore = struct {
         _ = try u.setFieldValue("updated_at", now);
         _ = try u.Where(.{preds.idEQ(.{ .int = id })});
         _ = try u.Save();
+        self.invalidatePolicyCache();
         return true;
     }
 
@@ -158,15 +182,66 @@ pub const AuthzStore = struct {
         return out;
     }
 
+    fn decodeCachedPolicies(self: *AuthzStore, raw: []const u8) ![]PolicyRow {
+        var parsed = try std.json.parseFromSlice([]PolicyRow, self.allocator, raw, .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        var out = try self.allocator.alloc(PolicyRow, parsed.value.len);
+        var i: usize = 0;
+        errdefer {
+            for (out[0..i]) |p| p.free(self.allocator);
+            self.allocator.free(out);
+        }
+        for (parsed.value) |p| {
+            out[i] = .{
+                .id = p.id,
+                .tenant_id = p.tenant_id,
+                .name = try self.allocator.dupe(u8, p.name),
+                .effect = try self.allocator.dupe(u8, p.effect),
+                .subject = try self.allocator.dupe(u8, p.subject),
+                .resource = try self.allocator.dupe(u8, p.resource),
+                .action = try self.allocator.dupe(u8, p.action),
+                .condition = try self.allocator.dupe(u8, p.condition),
+                .priority = p.priority,
+                .enabled = p.enabled,
+            };
+            i += 1;
+        }
+        return out;
+    }
+
     pub fn listEnabledPolicies(self: *AuthzStore) ![]PolicyRow {
+        if (self.cache) |c| {
+            if (c.getCopy(self.allocator, enabled_policies_cache_key)) |raw| {
+                defer self.allocator.free(raw);
+                if (self.decodeCachedPolicies(raw)) |decoded| {
+                    return decoded;
+                } else |_| {
+                    _ = c.remove(enabled_policies_cache_key);
+                }
+            }
+        }
         const preds = self.client.policy.predicates;
         const rows = try crud.all(self.client.policy, .{preds.enabledEQ(.{ .bool = true })});
         defer zent.crud_helpers.deinitRows(infos, PolicyInfo, rows, self.allocator);
-        return self.collect(rows);
+        const out = try self.collect(rows);
+        if (self.cache) |c| {
+            if (std.json.Stringify.valueAlloc(self.allocator, out, .{})) |encoded| {
+                defer self.allocator.free(encoded);
+                c.set(enabled_policies_cache_key, encoded) catch {};
+            } else |_| {}
+        }
+        return out;
     }
 
     pub fn listPolicies(self: *AuthzStore) ![]PolicyRow {
         const rows = try crud.all(self.client.policy, .{});
+        defer zent.crud_helpers.deinitRows(infos, PolicyInfo, rows, self.allocator);
+        return self.collect(rows);
+    }
+
+    pub fn listPoliciesForTenant(self: *AuthzStore, tenant_id: i64) ![]PolicyRow {
+        const preds = self.client.policy.predicates;
+        const rows = try crud.all(self.client.policy, .{preds.tenant_idEQ(.{ .int = tenant_id })});
         defer zent.crud_helpers.deinitRows(infos, PolicyInfo, rows, self.allocator);
         return self.collect(rows);
     }
@@ -176,7 +251,22 @@ pub const AuthzStore = struct {
         var d = self.client.policy.Delete();
         defer d.deinit();
         _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        return (try d.Exec()) > 0;
+        const removed = (try d.Exec()) > 0;
+        if (removed) self.invalidatePolicyCache();
+        return removed;
+    }
+
+    pub fn deletePolicyForTenant(self: *AuthzStore, id: i64, tenant_id: i64) !bool {
+        const preds = self.client.policy.predicates;
+        var d = self.client.policy.Delete();
+        defer d.deinit();
+        _ = try d.Where(.{
+            preds.idEQ(.{ .int = id }),
+            preds.tenant_idEQ(.{ .int = tenant_id }),
+        });
+        const removed = (try d.Exec()) > 0;
+        if (removed) self.invalidatePolicyCache();
+        return removed;
     }
 
     // ---- Decision log ----
@@ -211,6 +301,18 @@ pub const AuthzStore = struct {
     pub fn listDecisions(self: *AuthzStore, limit: usize) ![]DecisionRow {
         const rows = try crud.all(self.client.authz_decision, .{});
         defer zent.crud_helpers.deinitRows(infos, DecisionInfo, rows, self.allocator);
+        return self.collectDecisions(rows, limit);
+    }
+
+    /// Most recent decisions for a specific tenant, capped at the given limit.
+    pub fn listDecisionsForTenant(self: *AuthzStore, tenant_id: i64, limit: usize) ![]DecisionRow {
+        const preds = self.client.authz_decision.predicates;
+        const rows = try crud.all(self.client.authz_decision, .{preds.tenant_idEQ(.{ .int = tenant_id })});
+        defer zent.crud_helpers.deinitRows(infos, DecisionInfo, rows, self.allocator);
+        return self.collectDecisions(rows, limit);
+    }
+
+    fn collectDecisions(self: *AuthzStore, rows: anytype, limit: usize) ![]DecisionRow {
         var out = try self.allocator.alloc(DecisionRow, rows.items.len);
         var i: usize = 0;
         errdefer {

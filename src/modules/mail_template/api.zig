@@ -40,8 +40,8 @@ pub fn MailTemplateApi(comptime TemplateServiceT: type, comptime UserService: ty
 
         pub fn registerRoutes(self: *Self, group: anytype) !void {
             var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.user_svc.sec.module));
-            g = try g.use(authorize_mw.enforce());
             g = try g.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
+            g = try g.use(authorize_mw.enforce());
             try g.get("/email-templates", listTemplates, @ptrCast(@alignCast(self)));
             try g.put("/email-templates/{code}", upsertTemplate, @ptrCast(@alignCast(self)));
         }

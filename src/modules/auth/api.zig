@@ -263,7 +263,7 @@ pub fn AuthApi(comptime Service: type) type {
             // the same credentials plus a TOTP code.
             if (self.mfa) |mfa| {
                 if (mfa.mfaRequired(session.row.tenant_id) and mfa.userHasMfa(session.row.id)) {
-                    self.svc.freeSession(session);
+                    self.svc.discardSession(session);
                     try ctx.jsonStruct(403, .{
                         .code = 403,
                         .msg = "需要二次验证",

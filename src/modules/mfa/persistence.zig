@@ -189,6 +189,82 @@ pub const MfaStore = struct {
         return try self.allocator.dupe(u8, e.config);
     }
 
+    pub fn getIdp(self: *MfaStore, provider_id: i64) !?IdentityProviderDetailRow {
+        var e = (try crud.get(self.client.identity_provider, provider_id)) orelse return null;
+        defer zent.codegen.deinitEntity(infos, IdpInfo, &e, self.allocator);
+        const name_dup = try self.allocator.dupe(u8, e.name);
+        errdefer self.allocator.free(name_dup);
+        const type_dup = try self.allocator.dupe(u8, e.provider_type);
+        errdefer self.allocator.free(type_dup);
+        const cfg_dup = try self.allocator.dupe(u8, e.config);
+        return .{
+            .id = e.id,
+            .tenant_id = e.tenant_id,
+            .name = name_dup,
+            .provider_type = type_dup,
+            .config = cfg_dup,
+            .enabled = e.enabled,
+        };
+    }
+
+    pub fn listEnabledIdps(self: *MfaStore, tenant_id: i64) ![]IdentityProviderRow {
+        const preds = self.client.identity_provider.predicates;
+        const t_q = preds.tenant_idEQ(.{ .int = tenant_id });
+        const en_q = preds.enabledEQ(.{ .bool = true });
+        const rows = try crud.all(self.client.identity_provider, .{zent.sql.And(&t_q, &en_q)});
+        defer zent.crud_helpers.deinitRows(infos, IdpInfo, rows, self.allocator);
+        var out = try self.allocator.alloc(IdentityProviderRow, rows.items.len);
+        var i: usize = 0;
+        errdefer {
+            for (out[0..i]) |r| r.free(self.allocator);
+            self.allocator.free(out);
+        }
+        for (rows.items) |e| {
+            out[i] = .{
+                .id = e.id,
+                .name = try self.allocator.dupe(u8, e.name),
+                .provider_type = try self.allocator.dupe(u8, e.provider_type),
+                .enabled = e.enabled,
+            };
+            i += 1;
+        }
+        return out;
+    }
+
+    pub fn updateIdp(
+        self: *MfaStore,
+        id: i64,
+        tenant_id: i64,
+        name: ?[]const u8,
+        provider_type: ?[]const u8,
+        config: ?[]const u8,
+        enabled: ?bool,
+        now: i64,
+    ) !bool {
+        const preds = self.client.identity_provider.predicates;
+        var u = self.client.identity_provider.Update();
+        defer u.deinit();
+        if (name) |v| _ = try u.set("name", .{ .string = v });
+        if (provider_type) |v| _ = try u.set("provider_type", .{ .string = v });
+        if (config) |v| _ = try u.set("config", .{ .string = v });
+        if (enabled) |v| _ = try u.setFieldValue("enabled", v);
+        _ = try u.setFieldValue("updated_at", now);
+        const id_q = preds.idEQ(.{ .int = id });
+        const t_q = preds.tenant_idEQ(.{ .int = tenant_id });
+        _ = try u.Where(.{zent.sql.And(&id_q, &t_q)});
+        return (try u.Save()) > 0;
+    }
+
+    pub fn deleteIdp(self: *MfaStore, id: i64, tenant_id: i64) !bool {
+        const preds = self.client.identity_provider.predicates;
+        var d = self.client.identity_provider.Delete();
+        defer d.deinit();
+        const id_q = preds.idEQ(.{ .int = id });
+        const t_q = preds.tenant_idEQ(.{ .int = tenant_id });
+        _ = try d.Where(.{zent.sql.And(&id_q, &t_q)});
+        return (try d.Exec()) > 0;
+    }
+
     // ---- Federated identity links ----
 
     pub fn createIdentityLink(
@@ -556,6 +632,21 @@ pub const IdentityProviderRow = struct {
     pub fn free(self: IdentityProviderRow, a: std.mem.Allocator) void {
         a.free(self.name);
         a.free(self.provider_type);
+    }
+};
+
+pub const IdentityProviderDetailRow = struct {
+    id: i64,
+    tenant_id: i64,
+    name: []const u8,
+    provider_type: []const u8,
+    config: []const u8,
+    enabled: bool,
+
+    pub fn free(self: IdentityProviderDetailRow, a: std.mem.Allocator) void {
+        a.free(self.name);
+        a.free(self.provider_type);
+        a.free(self.config);
     }
 };
 

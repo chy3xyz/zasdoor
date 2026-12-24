@@ -49,3 +49,13 @@ export interface ChangePasswordRequest {
   old_password: string;
   new_password: string;
 }
+
+export interface SamlExchangeRequest {
+  ticket: string;
+}
+
+export interface SamlExchangeResult {
+  token: string;
+  user: Pick<AuthUser, 'id' | 'name' | 'email' | 'admin' | 'tenant_id'>;
+  redirect_to?: string;
+}

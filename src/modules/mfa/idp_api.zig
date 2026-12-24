@@ -5,6 +5,7 @@ const zmodu = @import("zmodu");
 const http = zmodu.http;
 const mw = @import("../../middleware/auth.zig");
 const user_svc = @import("../user/service.zig");
+const audit_svc = @import("../audit/service.zig");
 
 pub fn IdpApi(comptime Service: type, comptime UserService: type) type {
     return struct {
@@ -12,39 +13,41 @@ pub fn IdpApi(comptime Service: type, comptime UserService: type) type {
         svc: *Service,
         users: *UserService,
         default_tenant_id: i64,
+        audit: ?*audit_svc.AuditService = null,
 
         pub fn init(svc: *Service, users: *UserService, default_tenant_id: i64) Self {
             return .{ .svc = svc, .users = users, .default_tenant_id = default_tenant_id };
         }
 
-        /// Provider management is admin-only; the public start/callback
+        const AdminActor = struct { uid: i64, tenant_id: i64, email: []const u8 };
+
+        /// Provider management is admin-only; the public start/callback/public-list
         /// routes deliberately do not use this guard.
-        fn requireAdmin(self: *Self, ctx: *http.Context) !bool {
+        fn requireAdminActor(self: *Self, ctx: *http.Context) !?AdminActor {
             const uid = mw.authUserId(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return false;
+                return null;
             };
             const row_opt = self.users.getUserById(uid) catch {
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
-                return false;
+                return null;
             };
             const row = row_opt orelse {
                 try ctx.sendErrorResponse(401, 401, "用户不存在");
-                return false;
+                return null;
             };
             defer row.free(self.users.store.allocator);
             if (!row.admin) {
                 try ctx.sendErrorResponse(403, 403, "需要管理员权限");
-                return false;
+                return null;
             }
-            return true;
+            const email_dup = try ctx.allocator.dupe(u8, row.email);
+            return .{ .uid = uid, .tenant_id = row.tenant_id, .email = email_dup };
         }
 
         pub fn registerRoutes(self: *Self, group: anytype) !void {
-            // Public social-login entry point + provider callback. The
-            // callback is guarded by the persisted single-use state, not a
-            // JWT: the browser arrives from the provider without one. All
-            // existing admin routes stay behind the JWT group below.
+            // Public social/enterprise SSO discovery + login entry + callback.
+            try group.get("/mfa/idps/public", listPublic, @ptrCast(@alignCast(self)));
             try group.post("/mfa/idps/{id}/start", start, @ptrCast(@alignCast(self)));
             try group.get("/mfa/idps/{id}/callback", callback, @ptrCast(@alignCast(self)));
 
@@ -52,14 +55,23 @@ pub fn IdpApi(comptime Service: type, comptime UserService: type) type {
             g = try g.use(mw.tokenVersionGuard(self.users.sec, self.users.store));
             try g.get("/mfa/idps", list, @ptrCast(@alignCast(self)));
             try g.post("/mfa/idps", create, @ptrCast(@alignCast(self)));
+            try g.put("/mfa/idps/{id}", update, @ptrCast(@alignCast(self)));
+            try g.delete("/mfa/idps/{id}", remove, @ptrCast(@alignCast(self)));
             try g.post("/mfa/idps/{id}/link", loginLink, @ptrCast(@alignCast(self)));
         }
 
         const CreateIdpReq = struct { name: []const u8, provider_type: []const u8, config: []const u8 };
+        const UpdateIdpReq = struct {
+            name: ?[]const u8 = null,
+            provider_type: ?[]const u8 = null,
+            config: ?[]const u8 = null,
+            enabled: ?bool = null,
+        };
 
         fn create(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            if (!(try requireAdmin(self, ctx))) return;
+            const actor = (try self.requireAdminActor(ctx)) orelse return;
+            defer ctx.allocator.free(actor.email);
             const req = ctx.bindJsonLoose(CreateIdpReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
@@ -67,25 +79,53 @@ pub fn IdpApi(comptime Service: type, comptime UserService: type) type {
             defer ctx.allocator.free(req.name);
             defer ctx.allocator.free(req.provider_type);
             defer ctx.allocator.free(req.config);
-            const id = self.svc.create(self.default_tenant_id, req.name, req.provider_type, req.config, 0) catch {
+            const now = zmodu.time.wallClockSeconds(self.users.io);
+            const id = self.svc.create(actor.tenant_id, req.name, req.provider_type, req.config, now) catch {
                 try ctx.sendErrorResponse(400, 400, "IdP 配置无效");
                 return;
             };
+            if (self.audit) |a| {
+                a.log(actor.uid, actor.email, "idp.create", "idp", id, req.name, zmodu.http.RequestUtil.getRealIp(ctx), true, actor.tenant_id);
+            }
             try ctx.jsonStruct(201, .{ .code = 0, .msg = "IdP 已创建", .data = .{ .id = id } });
         }
 
         const IdpDto = struct { id: i64, name: []const u8, provider_type: []const u8, enabled: bool };
+        const PublicIdpDto = struct { id: i64, name: []const u8, provider_type: []const u8 };
 
-        fn list(ctx: *http.Context) !void {
+        fn listPublic(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            if (!(try requireAdmin(self, ctx))) return;
-            const rows = self.svc.list(self.default_tenant_id) catch {
+            const tenant_id: i64 = if (ctx.queryParam("tenant_id")) |raw|
+                std.fmt.parseInt(i64, raw, 10) catch self.default_tenant_id
+            else
+                self.default_tenant_id;
+            const rows = self.svc.listEnabled(tenant_id) catch {
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
             defer {
-                for (rows) |r| r.free(ctx.allocator);
-                ctx.allocator.free(rows);
+                for (rows) |r| r.free(self.svc.store.allocator);
+                self.svc.store.allocator.free(rows);
+            }
+            var dtos = std.ArrayList(PublicIdpDto).empty;
+            defer dtos.deinit(ctx.allocator);
+            for (rows) |r| {
+                try dtos.append(ctx.allocator, .{ .id = r.id, .name = r.name, .provider_type = r.provider_type });
+            }
+            try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = dtos.items });
+        }
+
+        fn list(ctx: *http.Context) !void {
+            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+            const actor = (try self.requireAdminActor(ctx)) orelse return;
+            defer ctx.allocator.free(actor.email);
+            const rows = self.svc.list(actor.tenant_id) catch {
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return;
+            };
+            defer {
+                for (rows) |r| r.free(self.svc.store.allocator);
+                self.svc.store.allocator.free(rows);
             }
             var dtos = std.ArrayList(IdpDto).empty;
             defer dtos.deinit(ctx.allocator);
@@ -96,11 +136,64 @@ pub fn IdpApi(comptime Service: type, comptime UserService: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = dtos.items });
         }
 
+        fn update(ctx: *http.Context) !void {
+            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+            const actor = (try self.requireAdminActor(ctx)) orelse return;
+            defer ctx.allocator.free(actor.email);
+            const id = ctx.paramInt(i64, "id") catch {
+                try ctx.sendErrorResponse(404, 404, "IdP 不存在");
+                return;
+            };
+            const req = ctx.bindJsonLoose(UpdateIdpReq) catch {
+                try ctx.sendErrorResponse(400, 400, "请求体格式错误");
+                return;
+            };
+            defer if (req.name) |v| ctx.allocator.free(v);
+            defer if (req.provider_type) |v| ctx.allocator.free(v);
+            defer if (req.config) |v| ctx.allocator.free(v);
+            const now = zmodu.time.wallClockSeconds(self.users.io);
+            const ok = self.svc.update(id, actor.tenant_id, req.name, req.provider_type, req.config, req.enabled, now) catch {
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return;
+            };
+            if (!ok) {
+                try ctx.sendErrorResponse(404, 404, "IdP 不存在");
+                return;
+            }
+            if (self.audit) |a| {
+                a.log(actor.uid, actor.email, "idp.update", "idp", id, "", zmodu.http.RequestUtil.getRealIp(ctx), true, actor.tenant_id);
+            }
+            try ctx.jsonStruct(200, .{ .code = 0, .msg = "IdP 已更新", .data = .{ .id = id } });
+        }
+
+        fn remove(ctx: *http.Context) !void {
+            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+            const actor = (try self.requireAdminActor(ctx)) orelse return;
+            defer ctx.allocator.free(actor.email);
+            const id = ctx.paramInt(i64, "id") catch {
+                try ctx.sendErrorResponse(404, 404, "IdP 不存在");
+                return;
+            };
+            const ok = self.svc.delete(id, actor.tenant_id) catch {
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return;
+            };
+            if (!ok) {
+                try ctx.sendErrorResponse(404, 404, "IdP 不存在");
+                return;
+            }
+            if (self.audit) |a| {
+                a.log(actor.uid, actor.email, "idp.delete", "idp", id, "", zmodu.http.RequestUtil.getRealIp(ctx), true, actor.tenant_id);
+            }
+            try ctx.jsonStruct(200, .{ .code = 0, .msg = "IdP 已删除", .data = .{ .id = id } });
+        }
+
         const LinkReq = struct { config_json: []const u8, state: []const u8, code_challenge: ?[]const u8 = null };
 
         fn loginLink(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            if (!(try requireAdmin(self, ctx))) return;
+            const actor = (try self.requireAdminActor(ctx)) orelse return;
+            defer ctx.allocator.free(actor.email);
             const req = ctx.bindJsonLoose(LinkReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
@@ -138,8 +231,21 @@ pub fn IdpApi(comptime Service: type, comptime UserService: type) type {
             }
             defer if (redir_owned) |r| ctx.allocator.free(r);
 
+            const prov = (self.svc.getIdp(provider_id) catch {
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return;
+            }) orelse {
+                try ctx.sendErrorResponse(404, 404, "IdP 不存在");
+                return;
+            };
+            defer prov.free(self.svc.store.allocator);
+            if (!prov.enabled) {
+                try ctx.sendErrorResponse(404, 404, "IdP 已停用");
+                return;
+            }
+
             const now = zmodu.time.wallClockSeconds(self.users.io);
-            const out = self.svc.startLogin(self.users.io, self.default_tenant_id, provider_id, redirect_to, now, 600) catch |err| switch (err) {
+            const out = self.svc.startLogin(self.users.io, prov.tenant_id, provider_id, redirect_to, now, 600) catch |err| switch (err) {
                 error.NotFound => {
                     try ctx.sendErrorResponse(404, 404, "IdP 不存在");
                     return;

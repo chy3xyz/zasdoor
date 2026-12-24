@@ -23,7 +23,14 @@ Provisioned users use the `!federated` password marker (no local password).
 - Malformed SCIM bodies return the RFC 7644 error schema; missing/invalid
   bearer token returns 401.
 
+## Admin Token Management
+
+Authenticated admins manage SCIM bearer tokens for their tenant via `/api/v1`:
+
+- `GET    /api/v1/scim/tokens` — list token metadata (`id`, `tenant_id`, `enabled`, `created_at`)
+- `POST   /api/v1/scim/tokens` — mint a new token (returns the raw `token` once)
+- `DELETE /api/v1/scim/tokens/{id}` — revoke (disable) a token within the admin's tenant
+
 ## Limitations
 
-Minimal subset: no Groups, bulk operations, or changePassword. Use the admin
-API to mint/revoke SCIM tokens.
+Minimal subset: no Groups, bulk operations, or changePassword.

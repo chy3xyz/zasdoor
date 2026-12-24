@@ -63,8 +63,8 @@ pub fn UserApi(comptime Service: type) type {
 
         pub fn registerRoutes(self: *Self, group: anytype) !void {
             var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.svc.sec.module));
-            g = try g.use(authorize_mw.enforce());
             g = try g.use(mw.tokenVersionGuard(self.svc.sec, self.svc.store));
+            g = try g.use(authorize_mw.enforce());
             try g.get("/users", listUsers, @ptrCast(@alignCast(self)));
             try g.get("/users/export", exportUsers, @ptrCast(@alignCast(self)));
             try g.get("/users/{id}", getUser, @ptrCast(@alignCast(self)));

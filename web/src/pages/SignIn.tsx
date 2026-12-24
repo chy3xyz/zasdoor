@@ -1,7 +1,7 @@
 import { A } from '@solidjs/router';
-import { createSignal, Show } from 'solid-js';
+import { createSignal, For, onMount, Show } from 'solid-js';
 
-import { beginPasskeyLogin, getSiweNonce } from '#ui/api';
+import { beginPasskeyLogin, getSiweNonce, listPublicIdps, startIdpLogin, type PublicIdpItem } from '#ui/api';
 import { ROUTE_PATH } from '#ui/constants';
 import { useAuth } from '#ui/hooks';
 import { useI18n } from '#ui/i18n';
@@ -27,6 +27,33 @@ function SignIn() {
   const [walletError, setWalletError] = createSignal<string | null>(null);
   const [passkeyBusy, setPasskeyBusy] = createSignal(false);
   const [passkeyError, setPasskeyError] = createSignal<string | null>(null);
+  const [ssoIdps, setSsoIdps] = createSignal<PublicIdpItem[]>([]);
+  const [ssoBusyId, setSsoBusyId] = createSignal<number | null>(null);
+  const [ssoError, setSsoError] = createSignal<string | null>(null);
+
+  onMount(async () => {
+    try {
+      setSsoIdps(await listPublicIdps());
+    } catch {
+      // Optional SSO discovery: keep standard login working if unavailable.
+    }
+  });
+
+  const onSsoSignIn = async (idp: PublicIdpItem) => {
+    setSsoError(null);
+    setSsoBusyId(idp.id);
+    try {
+      if (idp.provider_type.toLowerCase() === 'saml') {
+        window.location.assign(`/saml/${idp.id}/login`);
+        return;
+      }
+      const res = await startIdpLogin(idp.id, ROUTE_PATH.index);
+      window.location.assign(res.authorize_url);
+    } catch (err) {
+      setSsoError(err instanceof Error ? err.message : t('common.requestFailed'));
+      setSsoBusyId(null);
+    }
+  };
 
   const onSubmit = async (e: SubmitEvent) => {
     e.preventDefault();
@@ -192,6 +219,28 @@ function SignIn() {
         >
           {walletBusy() ? t('auth.signIn.wallet.submitting') : t('auth.signIn.wallet.submit')}
         </button>
+
+        <Show when={ssoIdps().length > 0}>
+          <div class="mt-2 space-y-2">
+            <Show when={ssoError()}>
+              <div role="alert" class="alert alert-error py-2 text-sm">
+                {ssoError()}
+              </div>
+            </Show>
+            <For each={ssoIdps()}>
+              {(idp) => (
+                <button
+                  type="button"
+                  class="btn btn-outline w-full"
+                  disabled={ssoBusyId() === idp.id}
+                  onClick={() => onSsoSignIn(idp)}
+                >
+                  {ssoBusyId() === idp.id ? t('app.loading') : `${t('auth.signIn.ssoPrefix')} ${idp.name}`}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
 
         <div class="mt-4 flex items-center justify-between text-sm">
           <A href={ROUTE_PATH.forgotPassword} class="link link-primary">

@@ -167,3 +167,32 @@ test "scim: DTO serialization uses SCIM schemas and camelCase names" {
     try std.testing.expect(std.mem.indexOf(u8, json, "\"displayName\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"active\":true") != null);
 }
+
+test "scim: list and revoke tokens are tenant-scoped" {
+    const a = std.testing.allocator;
+    var env = try openMemory(a);
+    defer env.deinit();
+    var ctx = try makeService(a, &env);
+
+    const t1 = try ctx.svc.createToken(1);
+    defer a.free(t1.raw);
+    const t2 = try ctx.svc.createToken(2);
+    defer a.free(t2.raw);
+
+    const list1 = try ctx.svc.listTokens(1);
+    defer {
+        for (list1) |r| r.free(a);
+        a.free(list1);
+    }
+    try std.testing.expectEqual(@as(usize, 1), list1.len);
+    try std.testing.expectEqual(t1.id, list1[0].id);
+    try std.testing.expect(list1[0].enabled);
+
+    // Cross-tenant revoke must fail closed.
+    try std.testing.expect(!(try ctx.svc.revokeToken(t1.id, 2)));
+    // Owning tenant revoke disables the token and invalidates bearer auth.
+    try std.testing.expect(try ctx.svc.revokeToken(t1.id, 1));
+    const hdr = try std.fmt.allocPrint(a, "Bearer {s}", .{t1.raw});
+    defer a.free(hdr);
+    try std.testing.expectError(error.Unauthorized, ctx.svc.authenticate(hdr));
+}

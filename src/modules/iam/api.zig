@@ -25,8 +25,8 @@ pub fn IamApi(comptime Service: type, comptime UserService: type) type {
 
         pub fn registerRoutes(self: *Self, group: anytype) !void {
             var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.user_svc.sec.module));
-            g = try g.use(authorize_mw.enforce());
             g = try g.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
+            g = try g.use(authorize_mw.enforce());
 
             // Organizations
             try g.get("/iam/organizations", listOrganizations, @ptrCast(@alignCast(self)));

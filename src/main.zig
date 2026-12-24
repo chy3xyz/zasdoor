@@ -71,6 +71,7 @@ const CleanupCtx = struct {
     mfa_store: *mfa.persistence.MfaStore,
     saml_store: *saml.persistence.SamlStore,
     authz_store: *authz.persistence.AuthzStore,
+    rate_limit_store: *rate_limit_db.Store,
     password_token_max_age: i64,
     verification_token_max_age: i64,
     notification_max_age: i64,
@@ -127,6 +128,15 @@ fn jobLoginAttemptsPrune(ctx: ?*anyopaque) void {
     const now = zmodu.time.wallClockSeconds(c.io);
     _ = c.user_store.purgeStaleLoginAttempts(now, 24 * 3600) catch |err| {
         std.log.err("[cleanup] login_attempts.prune failed: {s}", .{@errorName(err)});
+    };
+}
+
+/// Sweeps expired DB-backed shared rate-limit buckets so the table stays bounded.
+fn jobRateLimitPrune(ctx: ?*anyopaque) void {
+    const c: *CleanupCtx = @ptrCast(@alignCast(ctx orelse return));
+    const now = zmodu.time.wallClockSeconds(c.io);
+    _ = c.rate_limit_store.purgeExpired(now, 3600) catch |err| {
+        std.log.err("[cleanup] rate_limit.prune failed: {s}", .{@errorName(err)});
     };
 }
 
@@ -209,24 +219,28 @@ pub fn main(init: std.process.Init) !void {
     });
     var orgstruct_store = orgstruct.persistence.OrgStructStore.init(allocator, store_env.client);
     var orgstruct_svc = orgstruct.service.OrgStructService.init(allocator, io, &orgstruct_store, &sec);
-    // Instance config JSON may override SMTP settings; env remains the default.
+    // Instance config JSON may override SMTP / OIDC issuer settings; env remains the default.
+    // Keep parsed overrides alive for the full lifetime of Mailer & OAuthService.
     var smtp_host = cfg.smtp_host;
     var smtp_port = cfg.smtp_port;
     var smtp_username = cfg.smtp_username;
     var smtp_password = cfg.smtp_password;
     var smtp_from = cfg.smtp_from;
     var smtp_starttls = cfg.smtp_starttls;
+    var oidc_issuer = cfg.app_host;
+    var inst_overrides: ?instance_config.Overrides = null;
+    defer if (inst_overrides) |*ov| ov.deinit(allocator);
     if (orgstruct_svc.getInstanceForTenant(1, 1) catch null) |inst| {
         defer inst.free(allocator);
-        if (instance_config.parse(allocator, inst.config_json) catch null) |ov_const| {
-            var ov = ov_const;
-            defer ov.deinit(allocator);
-            if (ov.smtp_host) |v| smtp_host = v;
-            if (ov.smtp_port) |v| smtp_port = v;
-            if (ov.smtp_username) |v| smtp_username = v;
-            if (ov.smtp_password) |v| smtp_password = v;
-            if (ov.smtp_from) |v| smtp_from = v;
-            if (ov.smtp_starttls) |v| smtp_starttls = v;
+        if (instance_config.parse(allocator, inst.config_json) catch null) |ov| {
+            inst_overrides = ov;
+            if (inst_overrides.?.smtp_host) |v| smtp_host = v;
+            if (inst_overrides.?.smtp_port) |v| smtp_port = v;
+            if (inst_overrides.?.smtp_username) |v| smtp_username = v;
+            if (inst_overrides.?.smtp_password) |v| smtp_password = v;
+            if (inst_overrides.?.smtp_from) |v| smtp_from = v;
+            if (inst_overrides.?.smtp_starttls) |v| smtp_starttls = v;
+            if (inst_overrides.?.oidc_issuer) |v| oidc_issuer = v;
         }
     }
     var mailer = mail.Mailer.init(
@@ -243,6 +257,7 @@ pub fn main(init: std.process.Init) !void {
     defer mailer.deinit();
     var cache = cache_svc.CacheService.init(allocator, io, cfg.cache_max_entries, cfg.cache_ttl_seconds);
     defer cache.deinit();
+    store.cache = &cache;
 
     var user_svc = user.service.UserService.init(
         &store,
@@ -287,7 +302,7 @@ pub fn main(init: std.process.Init) !void {
     var iam_svc = iam.service.IamService.init(allocator, io, &iam_store, &sec);
     user_svc.bindIamService(&iam_svc);
     user_svc.argon2id = cfg.password_argon2id;
-    var oauth_svc = oauth.service.OAuthService.initWithExtraKeys(allocator, io, &iam_svc, &user_svc, &sec, cfg.app_host, cfg.oidc_key_secrets);
+    var oauth_svc = oauth.service.OAuthService.initWithExtraKeys(allocator, io, &iam_svc, &user_svc, &sec, oidc_issuer, cfg.oidc_key_secrets);
 
     var event_store = eventstore.persistence.EventStore.init(allocator, store_env.client);
     const user_projection = eventstore.service.Projection{
@@ -299,18 +314,18 @@ pub fn main(init: std.process.Init) !void {
         .run = eventstore.user_snapshot.project,
     };
     var event_svc = eventstore.service.EventService.init(allocator, io, &event_store, &[_]eventstore.service.Projection{ user_projection, user_snapshot });
-    var command_bus = eventstore.command.CommandBus{};
-    _ = &command_bus;
     // Rebuild the user snapshot read model from the event stream at startup.
     const snapshot = eventstore.user_snapshot.replayAll(&event_store, allocator) catch null;
     if (snapshot) |blob| allocator.free(blob);
     var authz_store = authz.persistence.AuthzStore.init(allocator, store_env.client);
+    authz_store.cache = &cache;
     var rate_limit_store = rate_limit_db.Store.init(allocator, store_env.client);
     var authz_svc = authz.service.AuthzService.initWithStore(allocator, &iam_svc, &authz_store);
     authorize_mw.install(&authz_svc);
     ProjectionCtx.svc = &event_svc;
     user_svc.bindEventService(&event_svc);
     var authz_api = authz.api.AuthzApi(@TypeOf(authz_svc), @TypeOf(user_svc)).init(&authz_svc, &user_svc);
+    authz_api.audit = &audit_svc;
     var mfa_store = mfa.persistence.MfaStore.init(allocator, store_env.client);
     var mfa_svc = mfa.service.MfaService.init(allocator, io, &mfa_store, &sec);
     var idp_svc = mfa.idp.IdpService.init(allocator, &mfa_store);
@@ -325,6 +340,7 @@ pub fn main(init: std.process.Init) !void {
     var agent_store = agent.persistence.AgentStore.init(allocator, store_env.client);
     var agent_svc = agent.service.AgentService.init(allocator, io, &agent_store, &user_svc, &sec, cfg.app_host);
     var agent_api = agent.api.AgentApi(@TypeOf(agent_svc), @TypeOf(user_svc)).init(&agent_svc, &user_svc, default_tenant_id);
+    agent_api.audit = &audit_svc;
     var saml_store = saml.persistence.SamlStore.init(allocator, store_env.client);
     var scim_store = scim.persistence.ScimStore.init(allocator, store_env.client);
     var scim_svc = scim.service.ScimService.init(allocator, io, &scim_store, &user_svc, default_tenant_id);
@@ -351,6 +367,8 @@ pub fn main(init: std.process.Init) !void {
         web3.module,
         agent.module,
         orgstruct.module,
+        saml.module,
+        scim.module,
     }, .{});
     defer app.deinit();
     try app.start();
@@ -367,6 +385,7 @@ pub fn main(init: std.process.Init) !void {
         .mfa_store = &mfa_store,
         .authz_store = &authz_store,
         .saml_store = &saml_store,
+        .rate_limit_store = &rate_limit_store,
         .password_token_max_age = cfg.password_token_expiration_seconds,
         .verification_token_max_age = cfg.verification_token_expiration_seconds,
         .notification_max_age = 30 * 24 * 3600,
@@ -401,6 +420,12 @@ pub fn main(init: std.process.Init) !void {
             .name = "login_attempts.prune",
             .interval_seconds = 24 * 3600,
             .run = jobLoginAttemptsPrune,
+            .ctx = &cleanup_ctx,
+        },
+        .{
+            .name = "rate_limit.prune",
+            .interval_seconds = 3600,
+            .run = jobRateLimitPrune,
             .ctx = &cleanup_ctx,
         },
         .{
@@ -443,12 +468,17 @@ pub fn main(init: std.process.Init) !void {
     var iam_api = iam.api.IamApi(@TypeOf(iam_svc), @TypeOf(user_svc)).init(&iam_svc, &user_svc, &audit_svc, default_tenant_id);
     var oauth_api = oauth.api.OAuthApi(@TypeOf(oauth_svc), @TypeOf(user_svc)).init(&oauth_svc, &user_svc);
     var mfa_api = mfa.api.MfaApi(@TypeOf(mfa_svc), @TypeOf(user_svc)).init(&mfa_svc, &user_svc, default_tenant_id);
+    mfa_api.audit = &audit_svc;
+    mfa_api.login_registry = &login_registry;
     var webauthn_api = mfa.webauthn_api.WebauthnApi(@TypeOf(webauthn_svc), @TypeOf(user_svc)).init(&webauthn_svc, &user_svc, &login_registry, default_tenant_id);
     var orgstruct_api = orgstruct.api.OrgStructApi(@TypeOf(orgstruct_svc), @TypeOf(user_svc)).init(&orgstruct_svc, &user_svc, &audit_svc, default_tenant_id);
     var saml_api = saml.api.SamlApi(@TypeOf(saml_svc), @TypeOf(user_svc)).init(&saml_svc, &mfa_store, &user_svc, default_tenant_id);
+    saml_api.audit = &audit_svc;
     var scim_api = scim.api.ScimApi(@TypeOf(scim_svc)).init(&scim_svc);
+    scim_api.audit = &audit_svc;
     var web3_api = web3.api.Web3Api(@TypeOf(web3_svc), @TypeOf(user_svc)).init(&web3_svc, &user_svc, default_tenant_id);
     var idp_api = mfa.idp_api.IdpApi(@TypeOf(idp_svc), @TypeOf(user_svc)).init(&idp_svc, &user_svc, default_tenant_id);
+    idp_api.audit = &audit_svc;
     var system_api = system.api.SystemApi(@TypeOf(cache), @TypeOf(task_svc)).init(
         &cache,
         &task_svc,
@@ -485,6 +515,8 @@ pub fn main(init: std.process.Init) !void {
     var metrics = metrics_mod.Metrics.init(io);
     try server.addMiddleware(zmodu.http.tracingMiddleware());
     var otlp_exporter = otlp.Exporter.init(allocator, io, .{ .endpoint = cfg.otlp_endpoint, .service_name = cfg.otlp_service_name });
+    try otlp_exporter.start();
+    defer otlp_exporter.deinit();
     try server.addMiddleware(otlp.middleware(&otlp_exporter));
     try server.addMiddleware(rate_limit_db.sharedWithTrust("global", &rate_limit_store, 600, 60, cfg.trust_proxy_headers));
     try server.addMiddleware(metrics.middleware());
@@ -516,6 +548,7 @@ pub fn main(init: std.process.Init) !void {
     try idp_api.registerRoutes(&v1);
     try web3_api.registerRoutes(&v1);
     try agent_api.registerRoutes(&v1);
+    try scim_api.registerAdminRoutes(&v1);
     try system_api.registerRoutes(&v1);
 
     // OAuth2 / OIDC public protocol endpoints (server root, no /api prefix).

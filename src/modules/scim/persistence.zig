@@ -63,6 +63,38 @@ pub const ScimStore = struct {
         return try self.dupToken(e);
     }
 
+    pub fn listTokensByTenant(self: *ScimStore, tenant_id: i64) ![]ScimTokenRow {
+        const preds = self.client.scim_token.predicates;
+        var q = self.client.scim_token.Query();
+        defer q.deinit();
+        _ = try q.Where(.{preds.tenant_idEQ(.{ .int = tenant_id })});
+        var rows = try q.All();
+        defer {
+            for (rows.items) |*r| zent.codegen.deinitEntity(infos, TokenInfo, r, self.allocator);
+            rows.deinit();
+        }
+        var out = try std.ArrayList(ScimTokenRow).initCapacity(self.allocator, rows.items.len);
+        errdefer {
+            for (out.items) |r| r.free(self.allocator);
+            out.deinit(self.allocator);
+        }
+        for (rows.items) |r| try out.append(self.allocator, try self.dupToken(r));
+        return out.toOwnedSlice(self.allocator);
+    }
+
+    pub fn revokeTokenForTenant(self: *ScimStore, id: i64, tenant_id: i64, now: i64) !bool {
+        const preds = self.client.scim_token.predicates;
+        var u = self.client.scim_token.Update();
+        defer u.deinit();
+        _ = try u.setFieldValue("enabled", false);
+        _ = try u.setFieldValue("updated_at", now);
+        _ = try u.Where(.{
+            preds.idEQ(.{ .int = id }),
+            preds.tenant_idEQ(.{ .int = tenant_id }),
+        });
+        return (try u.Save()) > 0;
+    }
+
     pub fn setEnabled(self: *ScimStore, id: i64, enabled: bool, now: i64) !void {
         const preds = self.client.scim_token.predicates;
         var u = self.client.scim_token.Update();

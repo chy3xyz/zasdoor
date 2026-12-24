@@ -447,3 +447,97 @@ test "integration: MFA policy round trip, agent create/list, health ready" {
     var rp = try expectEnvelope(allocator, ready.body, ready.status_code, 200, 0);
     defer rp.deinit();
 }
+
+test "integration security: MFA policy requires admin and verifyFactor blocks cross-user checks" {
+    const allocator = std.testing.allocator;
+    var env = try openMemory(allocator);
+    defer env.deinit();
+    var h: Harness = undefined;
+    try Harness.init(&h, allocator, std.testing.io, env.client);
+    defer h.deinit();
+    try h.seedIdentities();
+
+    // Non-admin cannot modify tenant MFA policy.
+    var non_admin_put = try Testkit.dispatchOpts(&h.server, .PUT, "/api/v1/mfa/policy", .{
+        .body = "{\"require_mfa\":true}",
+        .headers = &.{.{ "authorization", h.user_auth }},
+    });
+    defer non_admin_put.deinit(h.server_allocator);
+    try std.testing.expectEqual(@as(u16, 403), non_admin_put.status_code);
+
+    // Non-admin cannot probe another user's TOTP code via /mfa/verify.
+    const probe_body = try std.fmt.allocPrint(allocator, "{{\"user_id\":{d},\"code\":\"000000\"}}", .{h.admin_id});
+    defer allocator.free(probe_body);
+    var probe = try Testkit.dispatchOpts(&h.server, .POST, "/api/v1/mfa/verify", .{
+        .body = probe_body,
+        .headers = &.{.{ "authorization", h.user_auth }},
+    });
+    defer probe.deinit(h.server_allocator);
+    try std.testing.expectEqual(@as(u16, 403), probe.status_code);
+}
+
+test "integration security: agent ownership isolation blocks IDOR across users" {
+    const allocator = std.testing.allocator;
+    var env = try openMemory(allocator);
+    defer env.deinit();
+    var h: Harness = undefined;
+    try Harness.init(&h, allocator, std.testing.io, env.client);
+    defer h.deinit();
+    try h.seedIdentities();
+
+    // Admin creates an agent owned by admin.
+    var ac = try Testkit.dispatchOpts(&h.server, .POST, "/api/v1/agents", .{
+        .body = "{\"name\":\"admin-bot\",\"capabilities\":\"[\\\"*\\\"]\",\"budget\":100}",
+        .headers = &.{.{ "authorization", h.admin_auth }},
+    });
+    defer ac.deinit(h.server_allocator);
+    var ap = try expectEnvelope(allocator, ac.body, ac.status_code, 201, 0);
+    defer ap.deinit();
+    const admin_agent_id = jsonInt(jsonField(jsonField(ap.value, "data"), "id")) orelse return error.TestUnexpectedResult;
+
+    // Non-admin list must not expose admin's agent.
+    var user_list = try dispatchGetQuery(&h.server, h.server_allocator, "/api/v1/agents", &.{
+        .{ "page", "1" },
+        .{ "page_size", "10" },
+    }, h.user_auth);
+    defer user_list.deinit(h.server_allocator);
+    var ulp = try expectEnvelope(allocator, user_list.body, user_list.status_code, 200, 0);
+    defer ulp.deinit();
+    const udata = jsonField(ulp.value, "data") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(i64, 0), jsonInt(jsonField(udata, "total")) orelse return error.TestUnexpectedResult);
+
+    // Non-admin cannot get, issue token for, invoke, or deactivate admin's agent.
+    const get_path = try std.fmt.allocPrint(allocator, "/api/v1/agents/{d}", .{admin_agent_id});
+    defer allocator.free(get_path);
+    var r_get = try Testkit.dispatchOpts(&h.server, .GET, get_path, .{
+        .headers = &.{.{ "authorization", h.user_auth }},
+    });
+    defer r_get.deinit(h.server_allocator);
+    try std.testing.expectEqual(@as(u16, 403), r_get.status_code);
+
+    const tok_path = try std.fmt.allocPrint(allocator, "/api/v1/agents/{d}/token", .{admin_agent_id});
+    defer allocator.free(tok_path);
+    var r_tok = try Testkit.dispatchOpts(&h.server, .POST, tok_path, .{
+        .body = "{}",
+        .headers = &.{.{ "authorization", h.user_auth }},
+    });
+    defer r_tok.deinit(h.server_allocator);
+    try std.testing.expectEqual(@as(u16, 403), r_tok.status_code);
+
+    const inv_path = try std.fmt.allocPrint(allocator, "/api/v1/agents/{d}/invoke", .{admin_agent_id});
+    defer allocator.free(inv_path);
+    var r_inv = try Testkit.dispatchOpts(&h.server, .POST, inv_path, .{
+        .body = "{\"capability\":\"agent.execute\",\"cost\":1}",
+        .headers = &.{.{ "authorization", h.user_auth }},
+    });
+    defer r_inv.deinit(h.server_allocator);
+    try std.testing.expectEqual(@as(u16, 403), r_inv.status_code);
+
+    const deact_path = try std.fmt.allocPrint(allocator, "/api/v1/agents/{d}/deactivate", .{admin_agent_id});
+    defer allocator.free(deact_path);
+    var r_deact = try Testkit.dispatchOpts(&h.server, .POST, deact_path, .{
+        .headers = &.{.{ "authorization", h.user_auth }},
+    });
+    defer r_deact.deinit(h.server_allocator);
+    try std.testing.expectEqual(@as(u16, 403), r_deact.status_code);
+}

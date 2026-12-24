@@ -47,6 +47,10 @@ pub const AuthContext = struct {
     tenant_id: ?i64 = null,
     /// Wall-clock seconds recorded with the decision log entry (0 in tests).
     now: i64 = 0,
+    /// Whether to persist `unknown`/`none` decisions to the decision log.
+    /// Explicit `/iam/authz/check` keeps true; hot-path middleware sets false
+    /// to avoid a DB write transaction on every unpolicied GET request.
+    record_unknown: bool = true,
 };
 
 /// A parsed permission: resource + action (with wildcard support).
@@ -86,21 +90,50 @@ pub const AuthzService = struct {
         return self.store;
     }
 
-    fn subjectMatches(self: *AuthzService, subject: []const u8, subject_id: i64, role_ids: []const i64, tenant_id: ?i64) bool {
+    fn loadRolesOnce(
+        self: *AuthzService,
+        role_ids: []const i64,
+        tenant_id: ?i64,
+        loaded: *?[]iam.RoleRow,
+    ) ![]const iam.RoleRow {
+        if (loaded.*) |existing| return existing;
+        var list = std.ArrayList(iam.RoleRow).empty;
+        errdefer {
+            for (list.items) |r| r.free(self.iam_svc.allocator);
+            list.deinit(self.allocator);
+        }
+        for (role_ids) |rid| {
+            const role_opt = if (tenant_id) |t|
+                try self.iam_svc.getRoleForTenant(rid, t)
+            else
+                try self.iam_svc.getRole(rid);
+            if (role_opt) |role| {
+                try list.append(self.allocator, role);
+            }
+        }
+        const slice = try list.toOwnedSlice(self.allocator);
+        loaded.* = slice;
+        return slice;
+    }
+
+    fn subjectMatches(
+        self: *AuthzService,
+        subject: []const u8,
+        subject_id: i64,
+        role_ids: []const i64,
+        tenant_id: ?i64,
+        loaded_roles: *?[]iam.RoleRow,
+    ) bool {
         if (std.mem.eql(u8, subject, "*")) return true;
         if (std.mem.startsWith(u8, subject, "user:")) {
             const id = std.fmt.parseInt(i64, subject["user:".len..], 10) catch return false;
             return id == subject_id;
         }
         if (std.mem.startsWith(u8, subject, "role:")) {
+            if (role_ids.len == 0) return false;
             const key = subject["role:".len..];
-            for (role_ids) |rid| {
-                const role_opt = if (tenant_id) |t|
-                    self.iam_svc.getRoleForTenant(rid, t) catch continue
-                else
-                    self.iam_svc.getRole(rid) catch continue;
-                const role = role_opt orelse continue;
-                defer role.free(self.iam_svc.allocator);
+            const roles = self.loadRolesOnce(role_ids, tenant_id, loaded_roles) catch return false;
+            for (roles) |role| {
                 if (std.mem.eql(u8, role.key, key)) return true;
             }
             return false;
@@ -151,6 +184,12 @@ pub const AuthzService = struct {
             try self.iam_svc.store.listRoleIdsForUser(subject_id, context.project_id);
         defer self.allocator.free(role_ids);
 
+        var loaded_roles: ?[]iam.RoleRow = null;
+        defer if (loaded_roles) |roles| {
+            for (roles) |r| r.free(self.iam_svc.allocator);
+            self.allocator.free(roles);
+        };
+
         var info: ?DecisionInfo = null;
         if (self.store) |store| {
             const policies = store.listEnabledPolicies() catch return error.Unexpected;
@@ -166,7 +205,7 @@ pub const AuthzService = struct {
                 if (!patternMatches(p.resource, resource)) continue;
                 if (!patternMatches(p.action, action)) continue;
                 if (!self.conditionMatches(p.condition, context)) continue;
-                if (!self.subjectMatches(p.subject, subject_id, role_ids, context.tenant_id)) continue;
+                if (!self.subjectMatches(p.subject, subject_id, role_ids, context.tenant_id, &loaded_roles)) continue;
                 if (std.mem.eql(u8, p.effect, "deny")) {
                     info = .{ .decision = .deny, .source = .policy, .policy_id = p.id };
                     break;
@@ -179,39 +218,39 @@ pub const AuthzService = struct {
         }
 
         if (info == null) {
-            // Role permission fallback.
+            // Role permission fallback (reuses roles already loaded during policy matching).
             var matched = false;
-            for (role_ids) |rid| {
-                const role_opt = if (context.tenant_id) |t|
-                    try self.iam_svc.getRoleForTenant(rid, t)
-                else
-                    try self.iam_svc.getRole(rid);
-                const role = role_opt orelse continue;
-                defer role.free(self.iam_svc.allocator);
-                var it = std.mem.tokenizeAny(u8, role.permissions, "[],\" \t\n");
-                while (it.next()) |perm| {
-                    if (hasPermissionHave(perm, resource, action)) {
-                        matched = true;
-                        break;
+            if (role_ids.len > 0) {
+                const roles = try self.loadRolesOnce(role_ids, context.tenant_id, &loaded_roles);
+                for (roles) |role| {
+                    var it = std.mem.tokenizeAny(u8, role.permissions, "[],\" \t\n");
+                    while (it.next()) |perm| {
+                        if (hasPermissionHave(perm, resource, action)) {
+                            matched = true;
+                            break;
+                        }
                     }
+                    if (matched) break;
                 }
-                if (matched) break;
             }
             info = .{ .decision = if (matched) .allow else .unknown, .source = if (matched) .role else .none };
         }
 
         const result = info.?;
         if (self.store) |store| {
-            store.recordDecision(
-                context.tenant_id orelse 1,
-                subject_id,
-                resource,
-                action,
-                @tagName(result.decision),
-                @tagName(result.source),
-                result.policy_id orelse 0,
-                context.now,
-            ) catch {};
+            const should_record = context.record_unknown or result.decision != .unknown or result.source != .none;
+            if (should_record) {
+                store.recordDecision(
+                    context.tenant_id orelse 1,
+                    subject_id,
+                    resource,
+                    action,
+                    @tagName(result.decision),
+                    @tagName(result.source),
+                    result.policy_id orelse 0,
+                    context.now,
+                ) catch {};
+            }
         }
         return result;
     }

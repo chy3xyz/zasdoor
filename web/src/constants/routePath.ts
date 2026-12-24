@@ -7,6 +7,8 @@ export const ROUTE_PATH = {
   resetPassword: '/reset-password',
   verifyEmail: '/verify-email',
   oauthConsent: '/oauth/consent',
+  oauthDevice: '/oauth/device',
+  samlComplete: '/saml/complete',
   users: '/users',
   profile: '/profile',
   tasks: '/tasks',
@@ -27,5 +29,7 @@ export const ROUTE_PATH = {
   groups: '/iam/groups',
   domains: '/iam/domains',
   instances: '/iam/instances',
+  authzPolicies: '/iam/authz',
+  scimTokens: '/security/scim',
   notFound: '/404',
 } as const;

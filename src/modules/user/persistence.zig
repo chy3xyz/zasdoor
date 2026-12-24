@@ -8,6 +8,7 @@ const zent = @import("zent");
 const crud = zent.crud_helpers;
 const model = @import("model.zig");
 const schema = @import("../../schema.zig");
+const cache_svc = @import("../../services/cache.zig");
 
 const graph = zent.codegen.graph.buildGraph(&.{ model.User, model.PasswordToken, model.EmailVerification, model.LoginAttempt });
 pub const infos = graph.types;
@@ -76,9 +77,15 @@ pub const UserListResult = struct {
 pub const UserStore = struct {
     allocator: std.mem.Allocator,
     client: Client,
+    /// Optional shared LRU cache for per-user hot lookups (e.g. token_version).
+    cache: ?*cache_svc.CacheService = null,
 
     pub fn init(allocator: std.mem.Allocator, client: Client) UserStore {
         return .{ .allocator = allocator, .client = client };
+    }
+
+    fn tokenVersionCacheKey(buf: []u8, id: i64) []const u8 {
+        return std.fmt.bufPrint(buf, "tver:{d}", .{id}) catch "tver:0";
     }
 
     fn dupUser(self: *UserStore, e: anytype) !UserRow {
@@ -527,10 +534,27 @@ pub const UserStore = struct {
         _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
         const n = try upd.Save();
         if (n == 0) return error.UserNotFound;
+        if (self.cache) |c| {
+            var kbuf: [32]u8 = undefined;
+            _ = c.remove(tokenVersionCacheKey(&kbuf, id));
+        }
     }
 
     /// 列投影:只取 token_version,供 JWT 守卫逐请求校验(不读 password 哈希全行)。
+    /// 挂载 CacheService 时优先走内存 LRU 缓存,bumpTokenVersion 时主动失效。
     pub fn getTokenVersion(self: *UserStore, id: i64) !?i64 {
+        var kbuf: [32]u8 = undefined;
+        const cache_key = tokenVersionCacheKey(&kbuf, id);
+        if (self.cache) |c| {
+            if (c.getCopy(self.allocator, cache_key)) |raw| {
+                defer self.allocator.free(raw);
+                if (std.fmt.parseInt(i64, raw, 10)) |v| {
+                    return v;
+                } else |_| {
+                    _ = c.remove(cache_key);
+                }
+            }
+        }
         var q = self.client.user.Query();
         defer q.deinit();
         const preds = self.client.user.predicates;
@@ -538,6 +562,12 @@ pub const UserStore = struct {
         _ = q.Select(&.{"token_version"});
         var entity = (try q.First()) orelse return null;
         defer zent.codegen.deinitEntity(infos, UserInfo, &entity, self.allocator);
+        if (self.cache) |c| {
+            var vbuf: [32]u8 = undefined;
+            if (std.fmt.bufPrint(&vbuf, "{d}", .{entity.token_version})) |val| {
+                c.set(cache_key, val) catch {};
+            } else |_| {}
+        }
         return entity.token_version;
     }
 };

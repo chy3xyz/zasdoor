@@ -131,6 +131,16 @@ pub const ScimService = struct {
         return .{ .id = id, .raw = raw };
     }
 
+    /// List SCIM token metadata (never raw secrets) belonging to a tenant.
+    pub fn listTokens(self: *ScimService, tenant_id: i64) ![]persist.ScimTokenRow {
+        return self.store.listTokensByTenant(tenant_id);
+    }
+
+    /// Disable a SCIM token within the given tenant. Returns false when not found.
+    pub fn revokeToken(self: *ScimService, id: i64, tenant_id: i64) !bool {
+        return self.store.revokeTokenForTenant(id, tenant_id, zmodu.time.wallClockSeconds(self.io));
+    }
+
     /// Validate a bearer token; returns the tenant id stored with the token.
     /// A missing, malformed, disabled or unknown token is always Unauthorized.
     pub fn authenticate(self: *ScimService, authorization: ?[]const u8) AuthError!i64 {

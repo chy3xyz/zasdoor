@@ -57,8 +57,8 @@ pub fn TaskApi(comptime Service: type, comptime UserService: type) type {
 
         pub fn registerRoutes(self: *Self, group: anytype) !void {
             var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.user_svc.sec.module));
-            g = try g.use(authorize_mw.enforce());
             g = try g.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
+            g = try g.use(authorize_mw.enforce());
             try g.get("/tasks/stats", stats, @ptrCast(@alignCast(self)));
             try g.get("/tasks", list, @ptrCast(@alignCast(self)));
             try g.get("/tasks/{id}", get, @ptrCast(@alignCast(self)));

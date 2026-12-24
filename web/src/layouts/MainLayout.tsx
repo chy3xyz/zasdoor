@@ -293,6 +293,20 @@ function MainLayout(props: { children?: JSX.Element }) {
             >
               {t('nav.instances')}
             </A>
+            <A
+              href={ROUTE_PATH.authzPolicies}
+              class="block rounded-lg px-3 py-2 text-sm hover:bg-base-300 [&.active]:bg-primary [&.active]:text-primary-content"
+              activeClass="active"
+            >
+              {t('nav.authzPolicies')}
+            </A>
+            <A
+              href={ROUTE_PATH.scimTokens}
+              class="block rounded-lg px-3 py-2 text-sm hover:bg-base-300 [&.active]:bg-primary [&.active]:text-primary-content"
+              activeClass="active"
+            >
+              {t('nav.scimTokens')}
+            </A>
           </Show>
           <A
             href={ROUTE_PATH.files}

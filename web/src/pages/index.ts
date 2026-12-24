@@ -16,3 +16,7 @@ export { default as Groups } from './Groups';
 export { default as Domains } from './Domains';
 export { default as Instances } from './Instances';
 export { default as Consent } from './Consent';
+export { default as SamlComplete } from './SamlComplete';
+export { default as ScimTokens } from './ScimTokens';
+export { default as AuthzPolicies } from './AuthzPolicies';
+export { default as DeviceVerify } from './DeviceVerify';

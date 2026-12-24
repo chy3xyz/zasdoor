@@ -61,7 +61,8 @@ pub const Store = struct {
     /// Atomically reserve one request in the current window.
     /// Returns true when the request is allowed (count <= max), false when the
     /// limit is exceeded. A window older than window_seconds is reset.
-    /// All errors are logged and mapped to false (fail-closed).
+    /// Retries once on a concurrent first-insert unique-key race before
+    /// failing closed so cold-start bursts from a new IP do not get spurious 429s.
     pub fn checkAndIncrement(
         self: *Store,
         scope: []const u8,
@@ -70,10 +71,17 @@ pub const Store = struct {
         window_seconds: i64,
         now: i64,
     ) !bool {
-        return self.checkAndIncrementInner(scope, key, max, window_seconds, now) catch |err| {
-            std.log.warn("[rate_limit_db] checkAndIncrement failed for {s}/{s}: {s} (fail-closed)", .{ scope, key, @errorName(err) });
-            return false;
-        };
+        if (self.checkAndIncrementInner(scope, key, max, window_seconds, now)) |allowed| {
+            return allowed;
+        } else |_| {
+            // A concurrent first request for the same (scope, key) can win the
+            // unique-index insert between SELECT and INSERT; one immediate
+            // retry lands on the UPDATE branch instead of falsely returning 429.
+            return self.checkAndIncrementInner(scope, key, max, window_seconds, now) catch |err| {
+                std.log.warn("[rate_limit_db] checkAndIncrement failed for {s}/{s}: {s} (fail-closed)", .{ scope, key, @errorName(err) });
+                return false;
+            };
+        }
     }
 
     fn checkAndIncrementInner(
@@ -136,6 +144,14 @@ pub const Store = struct {
     }
 };
 
+fn isHealthOrMetricsPath(path: []const u8) bool {
+    const trimmed = std.mem.trimStart(u8, path, "/");
+    return std.mem.eql(u8, trimmed, "health/live") or
+        std.mem.eql(u8, trimmed, "api/v1/health/live") or
+        std.mem.eql(u8, trimmed, "api/v1/health/ready") or
+        std.mem.eql(u8, trimmed, "metrics");
+}
+
 /// Middleware that limits by client IP (X-Real-IP > X-Forwarded-For > remote),
 /// namespaced by scope. Uses ctx.io wall clock; when ctx.io is absent the
 /// request is rejected (fail-closed). DB errors also reject (429).
@@ -160,15 +176,22 @@ pub fn sharedWithTrust(scope: []const u8, store: *Store, max: u32, window_second
                     try ctx.sendErrorResponse(429, 429, "请求过于频繁，请稍后再试");
                     return;
                 };
-                const ip = if (Config.trust_fwd) http.RequestUtil.getRealIp(ctx) else "unknown";
-                // Local health probes / Testkit dispatch have no real client IP;
-                // do not let a shared "unknown" bucket lock them out.
-                if (ip.len == 0 or std.mem.eql(u8, ip, "unknown")) {
+                if (isHealthOrMetricsPath(ctx.path)) {
                     try next(ctx);
                     return;
                 }
+                // When proxy headers are trusted, bucket by forwarded client IP
+                // (falling back to the shared "unknown" bucket instead of
+                // bypassing the limiter when the IP header is absent); when
+                // untrusted, ignore client-supplied headers and enforce the
+                // shared "direct" bucket so rate limiting stays active.
+                const key = if (Config.trust_fwd) blk: {
+                    const ip = http.RequestUtil.getRealIp(ctx);
+                    if (ip.len == 0) break :blk "unknown";
+                    break :blk ip;
+                } else "direct";
                 const now = zmodu.time.wallClockSeconds(io);
-                const allowed = try Config.limiter.checkAndIncrement(Config.scope_name, ip, Config.max_requests, Config.window_secs, now);
+                const allowed = try Config.limiter.checkAndIncrement(Config.scope_name, key, Config.max_requests, Config.window_secs, now);
                 if (!allowed) {
                     try ctx.sendErrorResponse(429, 429, "请求过于频繁，请稍后再试");
                     return;

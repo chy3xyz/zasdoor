@@ -7,8 +7,17 @@
 const std = @import("std");
 const zmodu = @import("zmodu");
 const http = zmodu.http;
+const mw = @import("../../middleware/auth.zig");
+const audit_svc = @import("../audit/service.zig");
 const service = @import("service.zig");
 const model = @import("model.zig");
+
+const TokenMetaDto = struct {
+    id: i64,
+    tenant_id: i64,
+    enabled: bool,
+    created_at: i64,
+};
 
 const ErrorDto = struct {
     schemas: []const []const u8 = &.{model.scim_type_error},
@@ -37,9 +46,15 @@ pub fn ScimApi(comptime Service: type) type {
     return struct {
         const Self = @This();
         svc: *Service,
+        audit: ?*audit_svc.AuditService = null,
 
         pub fn init(svc: *Service) Self {
             return .{ .svc = svc };
+        }
+
+        fn recordAudit(self: *Self, ctx: *http.Context, tenant_id: i64, actor_id: i64, actor: []const u8, action: []const u8, target_type: []const u8, target_id: i64, detail: []const u8) void {
+            const a = self.audit orelse return;
+            a.log(actor_id, actor, action, target_type, target_id, detail, http.RequestUtil.getRealIp(ctx), true, tenant_id);
         }
 
         /// Server-root paths, no leading slash (same style as oauth/api.zig).
@@ -50,6 +65,112 @@ pub fn ScimApi(comptime Service: type) type {
             try server.addRoute(.{ .method = .PATCH, .path = "scim/v2/Users/{id}", .handler = patchUser, .user_data = self });
             try server.addRoute(.{ .method = .DELETE, .path = "scim/v2/Users/{id}", .handler = deleteUser, .user_data = self });
             // No /Bulk route, no generic /Users with no filter: fail closed.
+        }
+
+        /// Admin endpoints under `/api/v1` for minting, listing and revoking
+        /// SCIM bearer tokens (scoped to the authenticated admin's tenant).
+        pub fn registerAdminRoutes(self: *Self, group: anytype) !void {
+            var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.svc.users.sec.module));
+            g = try g.use(mw.tokenVersionGuard(self.svc.users.sec, self.svc.users.store));
+            try g.get("/scim/tokens", adminListTokens, @ptrCast(@alignCast(self)));
+            try g.post("/scim/tokens", adminCreateToken, @ptrCast(@alignCast(self)));
+            try g.delete("/scim/tokens/{id}", adminRevokeToken, @ptrCast(@alignCast(self)));
+        }
+
+        fn requireAdminTenant(self: *Self, ctx: *http.Context) !?i64 {
+            const uid = mw.authUserId(ctx) orelse {
+                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
+                return null;
+            };
+            const row_opt = self.svc.users.getUserById(uid) catch {
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return null;
+            };
+            const row = row_opt orelse {
+                try ctx.sendErrorResponse(401, 401, "用户不存在");
+                return null;
+            };
+            defer row.free(self.svc.users.store.allocator);
+            if (!row.admin) {
+                try ctx.sendErrorResponse(403, 403, "需要管理员权限");
+                return null;
+            }
+            return row.tenant_id;
+        }
+
+        fn adminListTokens(ctx: *http.Context) !void {
+            const self = selfFrom(ctx) catch {
+                ctx.status_code = 500;
+                return;
+            };
+            const tenant_id = (try self.requireAdminTenant(ctx)) orelse return;
+            const rows = self.svc.listTokens(tenant_id) catch {
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return;
+            };
+            defer {
+                for (rows) |r| r.free(self.svc.store.allocator);
+                self.svc.store.allocator.free(rows);
+            }
+            const items = try ctx.allocator.alloc(TokenMetaDto, rows.len);
+            defer ctx.allocator.free(items);
+            for (rows, 0..) |r, i| {
+                items[i] = .{
+                    .id = r.id,
+                    .tenant_id = r.tenant_id,
+                    .enabled = r.enabled,
+                    .created_at = r.created_at,
+                };
+            }
+            try ctx.setHeader("Cache-Control", "no-store");
+            try ctx.jsonStruct(200, .{ .code = 0, .msg = "ok", .data = items });
+        }
+
+        fn adminCreateToken(ctx: *http.Context) !void {
+            const self = selfFrom(ctx) catch {
+                ctx.status_code = 500;
+                return;
+            };
+            const tenant_id = (try self.requireAdminTenant(ctx)) orelse return;
+            const minted = self.svc.createToken(tenant_id) catch {
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return;
+            };
+            defer self.svc.allocator.free(minted.raw);
+            self.recordAudit(ctx, tenant_id, mw.authUserId(ctx) orelse 0, "admin", "scim.token.create", "scim_token", minted.id, "");
+            try ctx.setHeader("Cache-Control", "no-store");
+            try ctx.jsonStruct(201, .{
+                .code = 0,
+                .msg = "ok",
+                .data = .{
+                    .id = minted.id,
+                    .tenant_id = tenant_id,
+                    .token = minted.raw,
+                },
+            });
+        }
+
+        fn adminRevokeToken(ctx: *http.Context) !void {
+            const self = selfFrom(ctx) catch {
+                ctx.status_code = 500;
+                return;
+            };
+            const tenant_id = (try self.requireAdminTenant(ctx)) orelse return;
+            const id = ctx.paramInt(i64, "id") catch {
+                try ctx.sendErrorResponse(404, 404, "SCIM Token 不存在");
+                return;
+            };
+            const revoked = self.svc.revokeToken(id, tenant_id) catch {
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return;
+            };
+            if (!revoked) {
+                try ctx.sendErrorResponse(404, 404, "SCIM Token 不存在");
+                return;
+            }
+            self.recordAudit(ctx, tenant_id, mw.authUserId(ctx) orelse 0, "admin", "scim.token.revoke", "scim_token", id, "");
+            try ctx.setHeader("Cache-Control", "no-store");
+            try ctx.jsonStruct(200, .{ .code = 0, .msg = "ok", .data = .{ .id = id, .enabled = false } });
         }
 
         fn selfFrom(ctx: *http.Context) !*Self {
@@ -213,6 +334,7 @@ pub fn ScimApi(comptime Service: type) type {
                 try provisionError(ctx, err);
                 return;
             };
+            self.recordAudit(ctx, tenant, 0, "scim", "scim.user.create", "user", id, user_name);
             const row_opt = self.svc.tenantUser(id, tenant) catch |err| switch (err) {
                 error.UserNotFound => null,
                 else => return try scimError(ctx, 500, null, "internal error"),
@@ -323,6 +445,7 @@ pub fn ScimApi(comptime Service: type) type {
                 try provisionError(ctx, err);
                 return;
             };
+            self.recordAudit(ctx, tenant, 0, "scim", if (active) "scim.user.activate" else "scim.user.deactivate", "user", id, "");
             const row_opt = self.svc.tenantUser(id, tenant) catch |err| switch (err) {
                 error.UserNotFound => null,
                 else => return try scimError(ctx, 500, null, "internal error"),
@@ -356,6 +479,7 @@ pub fn ScimApi(comptime Service: type) type {
                 try provisionError(ctx, err);
                 return;
             };
+            self.recordAudit(ctx, tenant, 0, "scim", "scim.user.delete", "user", id, "");
             try ctx.setHeader("Cache-Control", "no-store");
             try ctx.text(204, "");
         }

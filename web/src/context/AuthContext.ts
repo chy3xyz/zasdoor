@@ -17,6 +17,8 @@ export type AuthActions = {
   siweLogin: (message: string, signature: string, domain: string) => Promise<void>;
   /** Sign in with a WebAuthn assertion produced by `navigator.credentials.get`. */
   passkeyLogin: (email: string, credential: PublicKeyCredential) => Promise<void>;
+  /** Exchange a one-time SAML login ticket for a session. */
+  samlLogin: (ticket: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   clearError: () => void;
@@ -37,6 +39,7 @@ export const AuthContext = createContext<AuthContextValue>([
     login: async () => {},
     siweLogin: async () => {},
     passkeyLogin: async () => {},
+    samlLogin: async () => {},
     register: async () => {},
     logout: async () => {},
     clearError: () => {},

@@ -1,8 +1,19 @@
 import { http } from '#ui/api/client';
 import { unwrapEnvelope } from '#ui/api/envelope';
 
-import { MFA_PATH } from './path';
-import type { CreateIdpRequest, IdpItem, MfaPolicy, RecoveryCodesResult, SetPolicyRequest, TotpEnrollResult, VerifyCodeRequest } from './types';
+import { idpById, idpStart, MFA_PATH } from './path';
+import type {
+  CreateIdpRequest,
+  IdpItem,
+  MfaPolicy,
+  PublicIdpItem,
+  RecoveryCodesResult,
+  SetPolicyRequest,
+  StartIdpLoginResult,
+  TotpEnrollResult,
+  UpdateIdpRequest,
+  VerifyCodeRequest,
+} from './types';
 
 async function postEnvelope<T>(path: string, body: unknown): Promise<T> {
   const { data } = await http.post<{ code: number; msg: string; data: T }>(path, body);
@@ -34,8 +45,26 @@ export async function listIdps(): Promise<IdpItem[]> {
   return getEnvelope<IdpItem[]>(MFA_PATH.idps);
 }
 
+export async function listPublicIdps(): Promise<PublicIdpItem[]> {
+  return getEnvelope<PublicIdpItem[]>(MFA_PATH.publicIdps);
+}
+
 export async function createIdp(body: CreateIdpRequest): Promise<{ id: number }> {
   return postEnvelope<{ id: number }>(MFA_PATH.idps, body);
+}
+
+export async function updateIdp(id: number, body: UpdateIdpRequest): Promise<{ id: number }> {
+  const { data } = await http.put<{ code: number; msg: string; data: { id: number } }>(idpById(id), body);
+  return unwrapEnvelope(data);
+}
+
+export async function deleteIdp(id: number): Promise<void> {
+  const { data } = await http.delete<{ code: number; msg: string; data: { id: number } }>(idpById(id));
+  unwrapEnvelope(data);
+}
+
+export async function startIdpLogin(id: number, redirect_to = '/'): Promise<StartIdpLoginResult> {
+  return postEnvelope<StartIdpLoginResult>(idpStart(id), { redirect_to });
 }
 
 export async function setMfaPolicy(body: SetPolicyRequest): Promise<void> {

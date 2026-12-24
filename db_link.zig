@@ -71,6 +71,18 @@ fn detectPqPaths(b: *std.Build) CLibPaths {
     }
     const host_target = b.graph.host.result;
     if (host_target.os.tag == .macos) {
+        if (b.graph.environ_map.get("HOMEBREW_PREFIX")) |hb| {
+            const p = b.fmt("{s}/opt/libpq", .{hb});
+            if (dirExists(b, p)) {
+                return .{ .include = b.fmt("{s}/include", .{p}), .lib = b.fmt("{s}/lib", .{p}) };
+            }
+        }
+        if (b.graph.environ_map.get("HOME")) |home| {
+            const p = b.fmt("{s}/hb/opt/libpq", .{home});
+            if (dirExists(b, p)) {
+                return .{ .include = b.fmt("{s}/include", .{p}), .lib = b.fmt("{s}/lib", .{p}) };
+            }
+        }
         if (dirExists(b, "/opt/homebrew/opt/libpq")) {
             return .{
                 .include = "/opt/homebrew/opt/libpq/include",
@@ -105,29 +117,37 @@ fn detectMysqlPaths(b: *std.Build) CLibPaths {
     }
     const host_target = b.graph.host.result;
     if (host_target.os.tag == .macos) {
-        const prefixes = &[_][]const u8{
-            "/opt/homebrew/opt/mariadb-connector-c",
-            "/usr/local/opt/mariadb-connector-c",
-            "/opt/homebrew/opt/mysql-client",
-            "/usr/local/opt/mysql-client",
-            "/opt/homebrew/opt/mysql",
-            "/usr/local/opt/mysql",
+        const subdirs = &[_][]const u8{
+            "opt/mariadb-connector-c",
+            "opt/mysql-client",
+            "opt/mysql@8.4",
+            "opt/mysql",
         };
-        for (prefixes) |prefix| {
-            if (dirExists(b, prefix)) {
-                // Prefer mariadb include layout when present.
-                const maria_inc = b.fmt("{s}/include/mariadb", .{prefix});
-                if (dirExists(b, maria_inc)) {
-                    return .{ .include = maria_inc, .lib = b.fmt("{s}/lib", .{prefix}) };
+        const roots = &[_]?[]const u8{
+            b.graph.environ_map.get("HOMEBREW_PREFIX"),
+            if (b.graph.environ_map.get("HOME")) |h| b.fmt("{s}/hb", .{h}) else null,
+            "/opt/homebrew",
+            "/usr/local",
+        };
+        for (roots) |root_opt| {
+            const root = root_opt orelse continue;
+            for (subdirs) |sub| {
+                const prefix = b.fmt("{s}/{s}", .{ root, sub });
+                if (dirExists(b, prefix)) {
+                    // Prefer mariadb include layout when present.
+                    const maria_inc = b.fmt("{s}/include/mariadb", .{prefix});
+                    if (dirExists(b, maria_inc)) {
+                        return .{ .include = maria_inc, .lib = b.fmt("{s}/lib", .{prefix}) };
+                    }
+                    const mysql_inc = b.fmt("{s}/include/mysql", .{prefix});
+                    if (dirExists(b, mysql_inc)) {
+                        return .{ .include = mysql_inc, .lib = b.fmt("{s}/lib", .{prefix}) };
+                    }
+                    return .{
+                        .include = b.fmt("{s}/include", .{prefix}),
+                        .lib = b.fmt("{s}/lib", .{prefix}),
+                    };
                 }
-                const mysql_inc = b.fmt("{s}/include/mysql", .{prefix});
-                if (dirExists(b, mysql_inc)) {
-                    return .{ .include = mysql_inc, .lib = b.fmt("{s}/lib", .{prefix}) };
-                }
-                return .{
-                    .include = b.fmt("{s}/include", .{prefix}),
-                    .lib = b.fmt("{s}/lib", .{prefix}),
-                };
             }
         }
     } else if (host_target.os.tag == .linux) {

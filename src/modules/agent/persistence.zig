@@ -129,12 +129,20 @@ pub const AgentStore = struct {
     }
 
     pub fn listAgents(self: *AgentStore, page: usize, page_size: usize, owner: ?i64) !AgentListResult {
+        return self.listAgentsForTenant(page, page_size, null, owner);
+    }
+
+    pub fn listAgentsForTenant(self: *AgentStore, page: usize, page_size: usize, tenant_id: ?i64, owner: ?i64) !AgentListResult {
         const preds = self.client.agent.predicates;
-        var preds_buf: [1]zent.sql.Predicate = undefined;
+        var preds_buf: [2]zent.sql.Predicate = undefined;
         var n: usize = 0;
+        if (tenant_id) |tid| {
+            preds_buf[n] = preds.tenant_idEQ(.{ .int = tid });
+            n += 1;
+        }
         if (owner) |oid| {
-            preds_buf[0] = preds.owner_user_idEQ(.{ .int = oid });
-            n = 1;
+            preds_buf[n] = preds.owner_user_idEQ(.{ .int = oid });
+            n += 1;
         }
         var result = try crud.paginatedWithOptions(self.client.agent, preds_buf[0..n], .{ .sort_col = "id" }, page, page_size);
         defer result.deinit(infos, AgentInfo, self.allocator);

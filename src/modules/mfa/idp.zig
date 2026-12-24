@@ -116,6 +116,31 @@ pub const IdpService = struct {
         return self.store.listIdps(tenant_id);
     }
 
+    pub fn listEnabled(self: *IdpService, tenant_id: i64) ![]persist.IdentityProviderRow {
+        return self.store.listEnabledIdps(tenant_id);
+    }
+
+    pub fn getIdp(self: *IdpService, provider_id: i64) !?persist.IdentityProviderDetailRow {
+        return self.store.getIdp(provider_id);
+    }
+
+    pub fn update(
+        self: *IdpService,
+        id: i64,
+        tenant_id: i64,
+        name: ?[]const u8,
+        provider_type: ?[]const u8,
+        config_json: ?[]const u8,
+        enabled: ?bool,
+        now: i64,
+    ) !bool {
+        return self.store.updateIdp(id, tenant_id, name, provider_type, config_json, enabled, now);
+    }
+
+    pub fn delete(self: *IdpService, id: i64, tenant_id: i64) !bool {
+        return self.store.deleteIdp(id, tenant_id);
+    }
+
     // ---- Pure config parsing ----
 
     /// Parse the JSON config blob. authorize_url / client_id / redirect_uri

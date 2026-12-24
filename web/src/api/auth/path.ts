@@ -11,4 +11,5 @@ export const AUTH_PATH = {
   verifyEmail: `${APP_CONFIG.apiPrefix}/auth/verify-email`,
   profile: `${APP_CONFIG.apiPrefix}/auth/profile`,
   password: `${APP_CONFIG.apiPrefix}/auth/password`,
+  samlExchange: `${APP_CONFIG.apiPrefix}/auth/saml/exchange`,
 } as const;

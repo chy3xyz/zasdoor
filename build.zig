@@ -11,12 +11,15 @@ pub fn build(b: *std.Build) void {
     const build_info = b.addOptions();
     build_info.addOption([]const u8, "version", version);
 
-    // Link SQLite + Postgres + MySQL drivers (drivers discovered by db_link/dependency build).
-    const features = db_link.Features.all;
+    // Link only drivers implemented by src/db.zig (SQLite + Postgres by default);
+    // override with -Ddb=sqlite|postgres|mysql|all when needed.
+    const db_opt = b.option([]const u8, "db", "DB drivers to link (default: sqlite,postgres)") orelse "sqlite,postgres";
+    const features = db_link.parseDb(db_opt) catch db_link.Features{ .sqlite = true, .postgres = true, .mysql = false };
 
     const zmodu_dep = b.dependency("zmodu", .{
         .target = target,
         .optimize = optimize,
+        .db = db_opt,
     });
     const zent_dep = b.dependency("zent", .{
         .target = target,

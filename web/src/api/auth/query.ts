@@ -12,6 +12,8 @@ import type {
   VerifyEmailRequest,
   UpdateProfileRequest,
   ChangePasswordRequest,
+  SamlExchangeRequest,
+  SamlExchangeResult,
 } from './types';
 
 async function postEnvelope<T>(path: string, body: unknown): Promise<T> {
@@ -72,6 +74,11 @@ export async function changePassword(body: ChangePasswordRequest): Promise<void>
 /** Current authenticated user. */
 export async function me(): Promise<AuthUser> {
   return getEnvelope<AuthUser>(AUTH_PATH.me);
+}
+
+/** Exchange a one-time SAML login ticket for a platform JWT. */
+export async function exchangeSamlTicket(body: SamlExchangeRequest): Promise<SamlExchangeResult> {
+  return postEnvelope<SamlExchangeResult>(AUTH_PATH.samlExchange, body);
 }
 
 /** Normalize any thrown error into an ApiError. */

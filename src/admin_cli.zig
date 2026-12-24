@@ -56,6 +56,7 @@ pub fn main(init: std.process.Init) !void {
         .token_expiry_seconds = cfg.token_expiry_seconds,
     });
     var svc = user.service.UserService.init(&store, &sec, io, cfg.password_token_expiration_seconds, cfg.verification_token_expiration_seconds);
+    svc.argon2id = cfg.password_argon2id;
 
     var tenant_store = tenant.persistence.TenantStore.init(allocator, store_env.client);
     var tenant_svc = tenant.service.TenantService.init(allocator, io, &tenant_store);

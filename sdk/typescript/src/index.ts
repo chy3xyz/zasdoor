@@ -12,6 +12,10 @@ import { MfaApi } from './api/mfa.js';
 import { AgentsApi } from './api/agents.js';
 import { Web3Api } from './api/web3.js';
 import { SystemApi } from './api/system.js';
+import { AuthzApi } from './api/authz.js';
+import { ScimApi } from './api/scim.js';
+import { OrgStructApi } from './api/orgstruct.js';
+import { AuditApi, TenantsApi } from './api/admin.js';
 
 export { ZasdoorClient, ZasdoorError, pageQuery } from './client.js';
 export type { ClientOptions, RequestOptions } from './client.js';
@@ -22,6 +26,10 @@ export { MfaApi } from './api/mfa.js';
 export { AgentsApi } from './api/agents.js';
 export { Web3Api } from './api/web3.js';
 export { SystemApi } from './api/system.js';
+export { AuthzApi, type AuthzPolicy, type AuthzDecision } from './api/authz.js';
+export { ScimApi, type ScimTokenMeta, type ScimMintedToken } from './api/scim.js';
+export { OrgStructApi, type InstanceItem } from './api/orgstruct.js';
+export { AuditApi, TenantsApi, type AuditLogEntry, type TenantItem } from './api/admin.js';
 export * from './types.js';
 
 /** All API groups bundled around a single client. */
@@ -34,6 +42,11 @@ export class ZasdoorSDK {
   readonly agents: AgentsApi;
   readonly web3: Web3Api;
   readonly system: SystemApi;
+  readonly authz: AuthzApi;
+  readonly scim: ScimApi;
+  readonly orgstruct: OrgStructApi;
+  readonly audit: AuditApi;
+  readonly tenants: TenantsApi;
 
   constructor(options: ClientOptions = {}) {
     this.client = new ZasdoorClient(options);
@@ -44,6 +57,11 @@ export class ZasdoorSDK {
     this.agents = new AgentsApi(this.client);
     this.web3 = new Web3Api(this.client);
     this.system = new SystemApi(this.client);
+    this.authz = new AuthzApi(this.client);
+    this.scim = new ScimApi(this.client);
+    this.orgstruct = new OrgStructApi(this.client);
+    this.audit = new AuditApi(this.client);
+    this.tenants = new TenantsApi(this.client);
   }
 
   /** Set the JWT used by all authenticated API groups. */

@@ -6,6 +6,8 @@ const mw = @import("../../middleware/auth.zig");
 const service = @import("service.zig");
 const config = @import("config.zig");
 const idp_persist = @import("../mfa/persistence.zig");
+const user_persist = @import("../user/persistence.zig");
+const audit_svc = @import("../audit/service.zig");
 const xml = @import("xml.zig");
 const pem = @import("pem.zig");
 const dsig = @import("dsig.zig");
@@ -17,10 +19,20 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
         mfa_store: *idp_persist.MfaStore,
         users: *UserService,
         default_tenant_id: i64,
+        audit: ?*audit_svc.AuditService = null,
 
         pub fn init(svc: *Service, mfa_store: *idp_persist.MfaStore, users: *UserService, default_tenant_id: i64) Self {
             return .{ .svc = svc, .mfa_store = mfa_store, .users = users, .default_tenant_id = default_tenant_id };
         }
+
+        const LoadedProvider = struct {
+            tenant_id: i64,
+            cfg: config.SamlConfig,
+
+            fn deinit(self: *LoadedProvider) void {
+                self.cfg.deinit();
+            }
+        };
 
         pub fn registerRoutes(self: *Self, root: *http.Server, v1: anytype) !void {
             try root.addRoute(.{ .method = .GET, .path = "saml/{id}/metadata", .handler = metadata, .user_data = @ptrCast(@alignCast(self)) });
@@ -34,10 +46,13 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
             return @ptrCast(@alignCast(ctx.user_data orelse return error.MissingHandlerState));
         }
 
-        fn loadConfig(self: *Self, provider_id: i64) !?config.SamlConfig {
-            const json = (try self.mfa_store.getIdpConfig(provider_id)) orelse return null;
-            defer self.svc.allocator.free(json);
-            return config.fromJson(self.svc.allocator, json) catch return null;
+        fn loadConfig(self: *Self, provider_id: i64) !?LoadedProvider {
+            const row = (try self.mfa_store.getIdp(provider_id)) orelse return null;
+            defer row.free(self.mfa_store.allocator);
+            if (!row.enabled) return null;
+            if (!std.ascii.eqlIgnoreCase(row.provider_type, "saml")) return null;
+            const cfg = config.fromJson(self.svc.allocator, row.config) catch return null;
+            return .{ .tenant_id = row.tenant_id, .cfg = cfg };
         }
 
         fn metadata(ctx: *http.Context) !void {
@@ -70,11 +85,12 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 ctx.status_code = 404;
                 return;
             };
-            var cfg = (try self.loadConfig(id)) orelse {
+            var loaded = (try self.loadConfig(id)) orelse {
                 ctx.status_code = 404;
                 return;
             };
-            defer cfg.deinit();
+            defer loaded.deinit();
+            const cfg = &loaded.cfg;
             const redirect_to = ctx.queryParam("redirect_to") orelse "/";
             if (redirect_to.len > 1024 or !std.mem.startsWith(u8, redirect_to, "/") or std.mem.startsWith(u8, redirect_to, "//")) {
                 ctx.status_code = 400;
@@ -95,11 +111,15 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
             const state = try std.fmt.allocPrint(self.svc.allocator, "_{s}", .{&hexbuf});
             defer self.svc.allocator.free(state);
             const now = zmodu.time.wallClockSeconds(self.svc.io);
-            _ = try self.mfa_store.createFederatedState(self.default_tenant_id, id, state, redirect_to, now + 600, now);
-            const req_b64 = try self.svc.buildAuthnRequest(cfg.sso_url, state, now, cfg.name_id_format);
+            _ = try self.mfa_store.createFederatedState(loaded.tenant_id, id, state, redirect_to, now + 600, now);
+            const req_b64 = try self.svc.buildAuthnRequestForProvider(id, cfg.sso_url, state, now, cfg.name_id_format);
             defer self.svc.allocator.free(req_b64);
+            const req_enc = try urlEncodeComponent(self.svc.allocator, req_b64);
+            defer self.svc.allocator.free(req_enc);
+            const state_enc = try urlEncodeComponent(self.svc.allocator, state);
+            defer self.svc.allocator.free(state_enc);
             const sep: []const u8 = if (std.mem.indexOfScalar(u8, cfg.sso_url, '?') != null) "&" else "?";
-            const url = try std.fmt.allocPrint(self.svc.allocator, "{s}{s}SAMLRequest={s}&RelayState={s}", .{ cfg.sso_url, sep, req_b64, state });
+            const url = try std.fmt.allocPrint(self.svc.allocator, "{s}{s}SAMLRequest={s}&RelayState={s}", .{ cfg.sso_url, sep, req_enc, state_enc });
             defer self.svc.allocator.free(url);
             try ctx.setHeader("Location", url);
             try ctx.setHeader("Cache-Control", "no-store");
@@ -124,11 +144,13 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 ctx.status_code = 404;
                 return;
             };
-            var cfg = (try self.loadConfig(id)) orelse {
+            var loaded = (try self.loadConfig(id)) orelse {
                 ctx.status_code = 404;
                 return;
             };
-            defer cfg.deinit();
+            defer loaded.deinit();
+            const cfg = &loaded.cfg;
+            const tenant_id = loaded.tenant_id;
 
             const raw_b64 = ctx.formValue("SAMLResponse") orelse {
                 ctx.status_code = 400;
@@ -198,6 +220,9 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 ctx.status_code = 400;
                 return;
             };
+            var redirect_to: []const u8 = "/";
+            var redirect_owned: ?[]const u8 = null;
+            defer if (redirect_owned) |r| self.svc.allocator.free(r);
             {
                 const row = self.mfa_store.findFederatedState(state) catch {
                     ctx.status_code = 400;
@@ -221,41 +246,63 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                     ctx.status_code = 400; // concurrent login already consumed the state
                     return;
                 }
+                if (st.redirect_to.len > 0 and std.mem.startsWith(u8, st.redirect_to, "/") and !std.mem.startsWith(u8, st.redirect_to, "//")) {
+                    redirect_owned = try self.svc.allocator.dupe(u8, st.redirect_to);
+                    redirect_to = redirect_owned.?;
+                }
             }
 
-            var facts = self.svc.extractAssertion(doc.root, &cfg) catch {
+            var facts = self.svc.extractAssertion(doc.root, cfg) catch {
                 ctx.status_code = 400;
                 return;
             };
             defer facts.deinit(self.svc.allocator);
             // Issuer / Audience / Recipient / time window / InResponseTo.
-            service.validateAssertion(self.svc, &facts, doc.root, &cfg, zmodu.time.wallClockSeconds(self.svc.io), relay) catch {
+            service.validateAssertion(self.svc, &facts, doc.root, cfg, zmodu.time.wallClockSeconds(self.svc.io), relay) catch {
                 ctx.status_code = 400;
                 return;
             };
-
-            // Resolve a local user by cached email (linking by NameID will be
-            // added with full attribute mapping). Fail closed when absent.
-            const email = facts.email;
-            if (email.len == 0) {
-                ctx.status_code = 400;
-                return;
-            }
-            const row_opt = self.users.store.getUserByEmail(email) catch {
-                ctx.status_code = 500;
-                return;
-            };
-            const user = row_opt orelse {
-                ctx.status_code = 400;
-                return;
-            };
-            defer user.free(self.svc.allocator);
 
             const now = zmodu.time.wallClockSeconds(self.svc.io);
-            if (!(try self.svc.store.claimAssertion(self.default_tenant_id, id, facts.name_id, now + 300, now))) {
+            // Replay protection must key on the unique Assertion/@ID (never NameID,
+            // otherwise the same user cannot sign in again within the replay window).
+            const replay_key = if (facts.assertion_id.len > 0) facts.assertion_id else state;
+            if (!(try self.svc.store.claimAssertion(tenant_id, id, replay_key, now + 300, now))) {
                 ctx.status_code = 400;
                 return;
             }
+
+            // Resolve local user: (1) existing IdentityLink by (provider_id, NameID),
+            // (2) tenant-scoped email match + link, (3) JIT federated user creation + link.
+            const user_id: i64 = blk: {
+                if (try self.mfa_store.findIdentityLink(id, facts.name_id)) |link| {
+                    defer link.free(self.mfa_store.allocator);
+                    break :blk link.user_id;
+                }
+                const raw_email = if (facts.email.len > 0) facts.email else facts.name_id;
+                if (raw_email.len == 0 or std.mem.indexOfScalar(u8, raw_email, '@') == null) {
+                    ctx.status_code = 400;
+                    return;
+                }
+                const norm_email = std.ascii.allocLowerString(self.svc.allocator, raw_email) catch {
+                    ctx.status_code = 500;
+                    return;
+                };
+                defer self.svc.allocator.free(norm_email);
+
+                if (try self.mfa_store.findUserIdByEmail(norm_email, tenant_id)) |existing_uid| {
+                    _ = self.mfa_store.createIdentityLink(tenant_id, id, existing_uid, facts.name_id, norm_email, now) catch {};
+                    break :blk existing_uid;
+                }
+                const display_name = if (facts.name.len > 0) facts.name else norm_email;
+                const new_uid = self.users.store.createUser(display_name, norm_email, user_persist.FEDERATED_PASSWORD_MARKER, true, false, tenant_id, now) catch {
+                    ctx.status_code = 500;
+                    return;
+                };
+                _ = self.mfa_store.createIdentityLink(tenant_id, id, new_uid, facts.name_id, norm_email, now) catch {};
+                break :blk new_uid;
+            };
+
             var ticket_bytes: [32]u8 = undefined;
             std.Io.randomSecure(self.svc.io, &ticket_bytes) catch {
                 ctx.status_code = 500;
@@ -267,7 +314,10 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 ticket_hex[i * 2] = hexchars[b >> 4];
                 ticket_hex[i * 2 + 1] = hexchars[b & 0xf];
             }
-            try self.svc.store.createTicket(self.default_tenant_id, id, &ticket_hex, user.id, "/", now + 60, now);
+            try self.svc.store.createTicket(tenant_id, id, &ticket_hex, user_id, redirect_to, now + 60, now);
+            if (self.audit) |a| {
+                a.log(user_id, facts.name_id, "saml.login", "idp", id, "", zmodu.http.RequestUtil.getRealIp(ctx), true, tenant_id);
+            }
             const loc = try std.fmt.allocPrint(self.svc.allocator, "{s}/saml/complete?ticket={s}", .{ self.svc.app_host, &ticket_hex });
             defer self.svc.allocator.free(loc);
             try ctx.setHeader("Location", loc);
@@ -325,4 +375,28 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
             });
         }
     };
+}
+
+/// RFC 3986 percent-encoding for URL query parameter values (e.g. Base64
+/// SAMLRequest containing '+', '/', '=').
+pub fn urlEncodeComponent(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
+    var out = std.ArrayList(u8).empty;
+    errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, input.len);
+    const hex = "0123456789ABCDEF";
+    for (input) |c| {
+        const unreserved = std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.' or c == '~';
+        if (unreserved) {
+            try out.append(allocator, c);
+        } else {
+            try out.appendSlice(allocator, &.{ '%', hex[c >> 4], hex[c & 0x0f] });
+        }
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+test "saml api: urlEncodeComponent escapes base64 query chars" {
+    const encoded = try urlEncodeComponent(std.testing.allocator, "abc+123/XYZ==");
+    defer std.testing.allocator.free(encoded);
+    try std.testing.expectEqualStrings("abc%2B123%2FXYZ%3D%3D", encoded);
 }
