@@ -11,6 +11,11 @@ CONN="${CONN:-50}"
 THREADS="${THREADS:-4}"
 BIN="$ROOT/zig-out/bin/zasdoor"
 
+if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "port $PORT is already in use; set PORT to a free port" >&2
+  exit 1
+fi
+
 echo "building ReleaseSafe..."
 zig build -Doptimize=ReleaseSafe >/dev/null
 
@@ -26,6 +31,6 @@ echo "benchmarking (threads=$THREADS conn=$CONN duration=$DURATION)..."
 echo
 for path in health/live api/v1/health/live metrics; do
   echo "=== /$path ==="
-  wrk -t"$THREADS" -c"$CONN" -d"$DURATION" "http://127.0.0.1:$PORT/$path" | grep -E "requests/sec|Latency|Req/Sec" | head -4
+  wrk -t"$THREADS" -c"$CONN" -d"$DURATION" "http://127.0.0.1:$PORT/$path" | grep -E "Requests/sec|Latency|Req/Sec|Non-2xx" | head -5
   echo
 done
