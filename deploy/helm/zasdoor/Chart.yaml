@@ -3,7 +3,7 @@ name: zasdoor
 description: Production Helm chart for zasdoor - a single-binary IAM and identity platform
 type: application
 version: 0.1.0
-appVersion: "0.5.0"
+appVersion: "0.5.1"
 kubeVersion: ">=1.23.0-0"
 keywords:
   - iam

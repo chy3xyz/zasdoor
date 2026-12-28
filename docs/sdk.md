@@ -1,6 +1,6 @@
 # SDK & HTTP API consumer guide
 
-> Machine-readable source of truth: [openapi.yaml](openapi.yaml) (OpenAPI 3.1, 113 paths, API version 0.5.0).
+> Machine-readable source of truth: [openapi.yaml](openapi.yaml) (OpenAPI 3.1, 113 paths, API version 0.5.1).
 > This page explains **how to consume** the API. It deliberately does not commit generated client code — regenerate a client from the spec instead (see [Regenerating clients](#5-regenerating-clients-from-the-spec)).
 
 ## 1. Base URL and path layout

@@ -6,12 +6,12 @@
     .dependencies = .{
         // Upstream via git tags (tarball-independent); zasdoor/zasdoor under w4_proj/dev_machine
         .zent = .{
-            .url = "git+https://github.com/chy3xyz/zent.git#v0.97.6",
-            .hash = "zent-0.97.6-oiur-_r8MwBE01274g2uZ8cpLT0sjrvKXgpFA8w4Fxz7",
+            .url = "git+https://github.com/chy3xyz/zent.git#v1.0.0",
+            .hash = "zent-1.0.0-oiur-7t4RQDdksAuxV-44P9imVyifXc5cXqjUmdrFQc1",
         },
         .zmodu = .{
-            .url = "git+https://github.com/chy3xyz/zmodu.git#v0.43.11",
-            .hash = "zmodu-0.43.11-gBUSK1XytwDRVFuCZrCyAwGGwpH9vdsJ6w7f02DBL_hA",
+            .url = "git+https://github.com/chy3xyz/zmodu.git#v0.44.0",
+            .hash = "zmodu-0.44.0-gBUSKwuR1gCJRntAaGZW2OC0E3ifEf1XLD1eQFj1lBiB",
         },
     },
     .paths = .{
