@@ -5,23 +5,24 @@ const zmodu = @import("zmodu");
 const http = zmodu.http;
 const mw = @import("../../middleware/auth.zig");
 const authorize_mw = @import("../../middleware/authorize.zig");
-const user_svc = @import("../user/service.zig");
-const user_persist = @import("../user/persistence.zig");
-const task_persist = @import("../task/persistence.zig");
-const file_persist = @import("../file/persistence.zig");
-const notify_persist = @import("../notify/persistence.zig");
-const tenant_persist = @import("../tenant/persistence.zig");
+const task_svc = @import("../task/service.zig");
 
-pub fn SystemApi(comptime CacheT: type, comptime TaskSvcT: type) type {
+pub fn SystemApi(
+    comptime CacheT: type,
+    comptime TaskSvcT: type,
+    comptime UserSvcT: type,
+    comptime FileSvcT: type,
+    comptime NotifySvcT: type,
+    comptime TenantSvcT: type,
+) type {
     return struct {
         const Self = @This();
         cache: *CacheT,
         tasks: *TaskSvcT,
-        users_svc: *user_svc.UserService,
-        user_store: *user_persist.UserStore,
-        file_store: *file_persist.FileStore,
-        notify_store: *notify_persist.NotificationStore,
-        tenant_store: *tenant_persist.TenantStore,
+        users_svc: *UserSvcT,
+        file_svc: *FileSvcT,
+        notify_svc: *NotifySvcT,
+        tenant_svc: *TenantSvcT,
         io: std.Io,
         started_at: i64,
         db_kind: []const u8,
@@ -32,11 +33,10 @@ pub fn SystemApi(comptime CacheT: type, comptime TaskSvcT: type) type {
         pub fn init(
             cache: *CacheT,
             tasks: *TaskSvcT,
-            users_svc: *user_svc.UserService,
-            user_store: *user_persist.UserStore,
-            file_store: *file_persist.FileStore,
-            notify_store: *notify_persist.NotificationStore,
-            tenant_store: *tenant_persist.TenantStore,
+            users_svc: *UserSvcT,
+            file_svc: *FileSvcT,
+            notify_svc: *NotifySvcT,
+            tenant_svc: *TenantSvcT,
             io: std.Io,
             started_at: i64,
             db_kind: []const u8,
@@ -48,10 +48,9 @@ pub fn SystemApi(comptime CacheT: type, comptime TaskSvcT: type) type {
                 .cache = cache,
                 .tasks = tasks,
                 .users_svc = users_svc,
-                .user_store = user_store,
-                .file_store = file_store,
-                .notify_store = notify_store,
-                .tenant_store = tenant_store,
+                .file_svc = file_svc,
+                .notify_svc = notify_svc,
+                .tenant_svc = tenant_svc,
                 .io = io,
                 .started_at = started_at,
                 .db_kind = db_kind,
@@ -96,7 +95,7 @@ pub fn SystemApi(comptime CacheT: type, comptime TaskSvcT: type) type {
             _ = (try requireAdmin(ctx, self)) orelse return;
 
             const now = zmodu.time.wallClockSeconds(self.io);
-            const task_counts = self.tasks.counts() catch task_persist.StatusCounts{};
+            const task_counts = self.tasks.counts() catch task_svc.StatusCounts{};
             try ctx.jsonStruct(200, .{
                 .code = 0,
                 .msg = "",
@@ -126,14 +125,14 @@ pub fn SystemApi(comptime CacheT: type, comptime TaskSvcT: type) type {
             while (i < 7) : (i += 1) {
                 const start = now - @as(i64, @intCast(7 - @as(usize, i))) * day;
                 const end = start + day;
-                trend[i] = self.user_store.countRegisteredBetween(start, end) catch 0;
+                trend[i] = self.users_svc.countRegisteredBetween(start, end) catch 0;
             }
 
-            const total_users = self.user_store.countAll() catch 0;
-            const total_files = self.file_store.countAll() catch 0;
-            const total_notifications = self.notify_store.countAll() catch 0;
-            const total_tenants = self.tenant_store.countAll() catch 0;
-            const task_counts = self.tasks.counts() catch task_persist.StatusCounts{};
+            const total_users = self.users_svc.countAll() catch 0;
+            const total_files = self.file_svc.countAll() catch 0;
+            const total_notifications = self.notify_svc.countAll() catch 0;
+            const total_tenants = self.tenant_svc.countAll() catch 0;
+            const task_counts = self.tasks.counts() catch task_svc.StatusCounts{};
 
             try ctx.jsonStruct(200, .{
                 .code = 0,

@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Modulith module boundaries**: every module now declares its real
+  cross-module `dependencies`, imports only other modules' public service
+  surfaces, and keeps persistence private. `zmodu verify` and `zmodu doctor`
+  pass with no boundary findings (previously 100 blocking findings). Added the
+  missing `eventstore/api.zig` and renamed persistence-backed helper files to
+  `service_*.zig` (`eventstore/service_command.zig`,
+  `eventstore/service_user_projection.zig`, `eventstore/service_user_snapshot.zig`,
+  `mfa/service_idp.zig`, `mfa/service_webauthn.zig`). User/IAM session hooks,
+  audit coupling and shared auth middleware were decoupled to remove module
+  cycles; `audit` and `mail_template` are no longer marked internal because
+  other modules legitimately depend on them.
+
+- **Upstream dependency upgrade**: zmodu v0.44.0 -> v0.45.0 and zent
+  v1.0.0 -> v1.1.1. The PostgreSQL pool keeps using `productionRecommended()`,
+  which now health-checks connections at most every 5s instead of pinging on
+  every borrow.
+
 ## [0.5.1] - 2026-12-28
 
 ### Changed

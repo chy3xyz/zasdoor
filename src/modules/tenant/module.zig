@@ -4,7 +4,7 @@ const zmodu = @import("zmodu");
 pub const info = zmodu.api.Module{
     .name = "tenant",
     .description = "tenant management (multi-tenant isolation)",
-    .dependencies = &.{},
+    .dependencies = &.{ "user", "audit" },
     .is_internal = false,
 };
 

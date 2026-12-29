@@ -694,28 +694,18 @@ test "ai: provider key encryption round-trip + tamper detection" {
     var tenant_store = tenant.persistence.TenantStore.init(allocator, env.client);
     var notify_store = notify.persistence.NotificationStore.init(allocator, env.client);
     var notify_svc = notify.service.NotificationService.init(allocator, std.testing.io, &notify_store);
-
-    const RefA = struct {
-        var user_store_ref: *user.persistence.UserStore = undefined;
-        var task_store_ref: *task.persistence.TaskStore = undefined;
-        var audit_store_ref: *audit.persistence.AuditStore = undefined;
-        var tenant_store_ref: *tenant.persistence.TenantStore = undefined;
-        var ai_store_ref: *ai.persistence.AiStore = undefined;
-        var notify_ref: *notify.service.NotificationService = undefined;
-    };
-    RefA.user_store_ref = &user_store;
-    RefA.task_store_ref = &task_store;
-    RefA.audit_store_ref = &audit_store;
-    RefA.tenant_store_ref = &tenant_store;
-    RefA.ai_store_ref = &ai_store;
-    RefA.notify_ref = &notify_svc;
+    var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "ai-refs-test-secret" });
+    var user_svc = user.service.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
+    var task_svc = task.service.TaskService.init(&task_store, std.testing.io, 3);
+    var audit_svc = audit.service.AuditService.init(allocator, std.testing.io, &audit_store);
+    var tenant_svc = tenant.service.TenantService.init(allocator, std.testing.io, &tenant_store);
     const refs = ai.service.SkillsRefs{
-        .user_store = RefA.user_store_ref,
-        .task_store = RefA.task_store_ref,
-        .audit_store = RefA.audit_store_ref,
-        .tenant_store = RefA.tenant_store_ref,
-        .ai_store = RefA.ai_store_ref,
-        .notify_svc = RefA.notify_ref,
+        .user_svc = &user_svc,
+        .task_svc = &task_svc,
+        .audit_svc = &audit_svc,
+        .tenant_svc = &tenant_svc,
+        .ai_store = &ai_store,
+        .notify_svc = &notify_svc,
     };
 
     var svc = try ai.service.AiService.init(allocator, std.testing.io, &ai_store, .{ .key_secret = "master-secret" }, refs);
@@ -750,11 +740,16 @@ test "ai: notify.send approval pending → approve executes, double-resolve reje
     var tenant_store = tenant.persistence.TenantStore.init(allocator, env.client);
     var notify_store = notify.persistence.NotificationStore.init(allocator, env.client);
     var notify_svc = notify.service.NotificationService.init(allocator, std.testing.io, &notify_store);
+    var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "ai-refs-test-secret" });
+    var user_svc = user.service.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
+    var task_svc = task.service.TaskService.init(&task_store, std.testing.io, 3);
+    var audit_svc = audit.service.AuditService.init(allocator, std.testing.io, &audit_store);
+    var tenant_svc = tenant.service.TenantService.init(allocator, std.testing.io, &tenant_store);
     const refs = ai.service.SkillsRefs{
-        .user_store = &user_store,
-        .task_store = &task_store,
-        .audit_store = &audit_store,
-        .tenant_store = &tenant_store,
+        .user_svc = &user_svc,
+        .task_svc = &task_svc,
+        .audit_svc = &audit_svc,
+        .tenant_svc = &tenant_svc,
         .ai_store = &ai_store,
         .notify_svc = &notify_svc,
     };
@@ -787,11 +782,16 @@ test "ai: run quota counts within rolling window + health workflow" {
     var tenant_store = tenant.persistence.TenantStore.init(allocator, env.client);
     var notify_store = notify.persistence.NotificationStore.init(allocator, env.client);
     var notify_svc = notify.service.NotificationService.init(allocator, std.testing.io, &notify_store);
+    var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "ai-refs-test-secret" });
+    var user_svc = user.service.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
+    var task_svc = task.service.TaskService.init(&task_store, std.testing.io, 3);
+    var audit_svc = audit.service.AuditService.init(allocator, std.testing.io, &audit_store);
+    var tenant_svc = tenant.service.TenantService.init(allocator, std.testing.io, &tenant_store);
     const refs = ai.service.SkillsRefs{
-        .user_store = &user_store,
-        .task_store = &task_store,
-        .audit_store = &audit_store,
-        .tenant_store = &tenant_store,
+        .user_svc = &user_svc,
+        .task_svc = &task_svc,
+        .audit_svc = &audit_svc,
+        .tenant_svc = &tenant_svc,
         .ai_store = &ai_store,
         .notify_svc = &notify_svc,
     };
@@ -910,11 +910,16 @@ test "ai: approval resolve writes audit log" {
     var tenant_store = tenant.persistence.TenantStore.init(allocator, env.client);
     var notify_store = notify.persistence.NotificationStore.init(allocator, env.client);
     var notify_svc = notify.service.NotificationService.init(allocator, std.testing.io, &notify_store);
+    var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "ai-refs-test-secret" });
+    var user_svc = user.service.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
+    var task_svc = task.service.TaskService.init(&task_store, std.testing.io, 3);
+    var audit_svc = audit.service.AuditService.init(allocator, std.testing.io, &audit_store);
+    var tenant_svc = tenant.service.TenantService.init(allocator, std.testing.io, &tenant_store);
     const refs = ai.service.SkillsRefs{
-        .user_store = &user_store,
-        .task_store = &task_store,
-        .audit_store = &audit_store,
-        .tenant_store = &tenant_store,
+        .user_svc = &user_svc,
+        .task_svc = &task_svc,
+        .audit_svc = &audit_svc,
+        .tenant_svc = &tenant_svc,
         .ai_store = &ai_store,
         .notify_svc = &notify_svc,
     };

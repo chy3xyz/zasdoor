@@ -4,12 +4,15 @@
 const std = @import("std");
 const zmodu = @import("zmodu");
 const persist = @import("persistence.zig");
-const iam_svc_mod = @import("../iam/service.zig");
 const event_svc_mod = @import("../eventstore/service.zig");
-const command_bus_mod = @import("../eventstore/command.zig");
+const command_bus_mod = @import("../eventstore/service_command.zig");
 const password_hash = @import("../../services/password_hash.zig");
 
 pub const UserRow = persist.UserRow;
+/// Public persistence handles/aliases re-exported for module tests and the
+/// composition root without exposing `persistence.zig` as a public surface.
+pub const UserStore = persist.UserStore;
+pub const infos = persist.infos;
 
 pub const CreateError = error{
     InvalidName,
@@ -298,6 +301,14 @@ pub fn resetLoginLockout(io: std.Io) void {
     login_lockout.reset(io);
 }
 
+/// Type-erased IAM session hooks so the user module does not import the IAM
+/// service (which would create a module dependency cycle: iam -> user).
+pub const IamSessionHooks = struct {
+    ctx: *anyopaque,
+    create: *const fn (ctx: *anyopaque, tenant_id: i64, user_id: i64, client_id: i64, device_id: []const u8, ip: []const u8, user_agent: []const u8, auth_method: []const u8, ttl_seconds: i64) anyerror!i64,
+    revoke: *const fn (ctx: *anyopaque, session_id: i64) anyerror!void,
+};
+
 pub const UserService = struct {
     store: *persist.UserStore,
     sec: *zmodu.security.AppSecurity,
@@ -308,10 +319,10 @@ pub const UserService = struct {
     policy: PasswordPolicy = .{},
     /// Failed-login lockout thresholds (persisted per email; shared storage).
     lockout_config: LockoutConfig = .{},
-    /// Optional IAM binding used to persist real Session rows on successful
+    /// Optional IAM hooks used to persist real Session rows on successful
     /// authentication. Kept optional so unit tests and legacy `init` callers
     /// keep working without constructing an IamService.
-    iam_svc: ?*iam_svc_mod.IamService = null,
+    iam_hooks: ?IamSessionHooks = null,
     /// Request metadata recorded on created sessions. Populated by the HTTP
     /// layer via `setSessionContext`; empty values are allowed (e.g. unit tests).
     session_context: SessionContext = .{},
@@ -384,8 +395,23 @@ pub const UserService = struct {
         }
     }
 
-    pub fn bindIamService(self: *UserService, iam_svc: *iam_svc_mod.IamService) void {
-        self.iam_svc = iam_svc;
+    pub fn bindIamService(self: *UserService, iam_svc: anytype) void {
+        const Ptr = @TypeOf(iam_svc);
+        const Impl = struct {
+            fn create(raw: *anyopaque, tenant_id: i64, user_id: i64, client_id: i64, device_id: []const u8, ip: []const u8, user_agent: []const u8, auth_method: []const u8, ttl_seconds: i64) anyerror!i64 {
+                const p: Ptr = @ptrCast(@alignCast(raw));
+                return p.createSession(tenant_id, user_id, client_id, device_id, ip, user_agent, auth_method, ttl_seconds);
+            }
+            fn revoke(raw: *anyopaque, session_id: i64) anyerror!void {
+                const p: Ptr = @ptrCast(@alignCast(raw));
+                return p.revokeSession(session_id);
+            }
+        };
+        self.iam_hooks = .{
+            .ctx = @ptrCast(iam_svc),
+            .create = Impl.create,
+            .revoke = Impl.revoke,
+        };
     }
 
     /// Set device/ip/user-agent metadata for sessions created from the current
@@ -398,9 +424,10 @@ pub const UserService = struct {
     /// password authentication. Returns 0 when IAM is not bound or the insert
     /// fails (auth must not break because of session bookkeeping).
     pub fn recordSession(self: *UserService, user_id: i64, tenant_id: i64, auth_method: []const u8) i64 {
-        const iam_svc = self.iam_svc orelse return 0;
+        const hooks = self.iam_hooks orelse return 0;
         const meta = self.session_context;
-        const id = iam_svc.createSession(
+        const id = hooks.create(
+            hooks.ctx,
             tenant_id,
             user_id,
             0,
@@ -607,8 +634,8 @@ pub const UserService = struct {
     /// Used when a first-factor login is aborted (e.g. MFA required or failed).
     pub fn discardSession(self: *UserService, s: Session) void {
         if (s.session_id > 0) {
-            if (self.iam_svc) |iam| {
-                iam.revokeSession(s.session_id) catch |err| {
+            if (self.iam_hooks) |hooks| {
+                hooks.revoke(hooks.ctx, s.session_id) catch |err| {
                     std.log.warn("[user] failed to revoke aborted session {d}: {s}", .{ s.session_id, @errorName(err) });
                 };
             }
@@ -633,6 +660,34 @@ pub const UserService = struct {
         const norm = normalizeEmail(allocator, email) catch return null;
         defer allocator.free(norm);
         return try self.store.getUserByEmail(norm);
+    }
+
+    /// Exact-email lookup scoped to tenant (used by federated login/SAML).
+    pub fn findUserIdByEmail(self: *UserService, email: []const u8, tenant_id: i64) !?i64 {
+        const row_opt = try self.store.getUserByEmail(email);
+        const row = row_opt orelse return null;
+        defer row.free(self.store.allocator);
+        if (row.tenant_id != tenant_id) return null;
+        return row.id;
+    }
+
+    /// Create a password-less account for a federated identity. `verified`
+    /// mirrors the provider's email verification assertion.
+    pub fn createFederatedUser(self: *UserService, name: []const u8, email: []const u8, tenant_id: i64, verified: bool, now: i64) !i64 {
+        return self.store.createUser(name, email, persist.FEDERATED_PASSWORD_MARKER, verified, false, tenant_id, now);
+    }
+
+    /// Invalidate every existing JWT for a user by bumping token_version.
+    pub fn bumpTokenVersion(self: *UserService, id: i64, now: i64) !void {
+        return self.store.bumpTokenVersion(id, now);
+    }
+
+    pub fn countAll(self: *UserService) !i64 {
+        return self.store.countAll();
+    }
+
+    pub fn countRegisteredBetween(self: *UserService, start: i64, end: i64) !i64 {
+        return self.store.countRegisteredBetween(start, end);
     }
 
     pub fn listUsers(self: *UserService, page: usize, page_size: usize, keyword: ?[]const u8, tenant_id: ?i64, sort_col: ?[]const u8, sort_desc: bool) !persist.UserListResult {

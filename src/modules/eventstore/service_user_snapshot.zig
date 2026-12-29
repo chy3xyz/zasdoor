@@ -1,6 +1,6 @@
 //! Materialized user snapshot projection.
 //!
-//! Unlike the append-only facts projection in user_projection.zig, this
+//! Unlike the append-only facts projection in service_user_projection.zig, this
 //! projection maintains one current-state JSON object per user by folding the
 //! user.* event stream: registered/name_changed/verified/disabled events
 //! mutate a small state machine, and the resulting blob is persisted in the

@@ -12,6 +12,7 @@
 const std = @import("std");
 const zmodu = @import("zmodu");
 const persist = @import("persistence.zig");
+const user_svc = @import("../user/service.zig");
 
 pub const IdpError = error{
     InvalidConfig,
@@ -103,9 +104,17 @@ pub fn validateStateRow(row: ?persist.FederatedStateRow, now: i64) IdpError!void
 pub const IdpService = struct {
     allocator: std.mem.Allocator,
     store: *persist.MfaStore,
+    /// User-domain service used for federated account provisioning. Optional
+    /// so pure config/URL helpers can be tested without a UserService; paths
+    /// that create/link local users require `initWithUsers`.
+    users: ?*user_svc.UserService = null,
 
     pub fn init(allocator: std.mem.Allocator, store: *persist.MfaStore) IdpService {
         return .{ .allocator = allocator, .store = store };
+    }
+
+    pub fn initWithUsers(allocator: std.mem.Allocator, store: *persist.MfaStore, users: *user_svc.UserService) IdpService {
+        return .{ .allocator = allocator, .store = store, .users = users };
     }
 
     pub fn create(self: *IdpService, tenant_id: i64, name: []const u8, provider_type: []const u8, config_json: []const u8, now: i64) !i64 {
@@ -263,6 +272,20 @@ pub const IdpService = struct {
         return .{ .authorize_url = url, .state = state };
     }
 
+    /// Persist a single-use anti-CSRF login state (used by SAML as well as
+    /// the OIDC/social login flow).
+    pub fn createFederatedState(
+        self: *IdpService,
+        tenant_id: i64,
+        provider_id: i64,
+        state: []const u8,
+        redirect_to: []const u8,
+        expires_at: i64,
+        now: i64,
+    ) !void {
+        _ = try self.store.createFederatedState(tenant_id, provider_id, state, redirect_to, expires_at, now);
+    }
+
     /// Validate then consume a state exactly once. Returns the state row
     /// (caller frees) so the callback can recover the tenant.
     pub fn consumeState(self: *IdpService, provider_id: i64, state: []const u8, now: i64) anyerror!persist.FederatedStateRow {
@@ -338,16 +361,35 @@ pub const IdpService = struct {
     // ---- Provisioning (DB only) ----
 
     /// Find-or-create the local user for info and persist the identity link.
+    /// Find the local user id linked to (provider, subject), if any.
+    pub fn findLinkedUserId(self: *IdpService, provider_id: i64, subject: []const u8) !?i64 {
+        const link_opt = try self.store.findIdentityLink(provider_id, subject);
+        const link = link_opt orelse return null;
+        defer link.free(self.allocator);
+        return link.user_id;
+    }
+
+    /// Persist an identity link for an existing local user (used by SAML ACS).
+    pub fn linkIdentity(
+        self: *IdpService,
+        tenant_id: i64,
+        provider_id: i64,
+        user_id: i64,
+        subject: []const u8,
+        email: []const u8,
+        now: i64,
+    ) !void {
+        _ = try self.store.createIdentityLink(tenant_id, provider_id, user_id, subject, email, now);
+    }
+
     pub fn resolveLocalUser(self: *IdpService, tenant_id: i64, provider_id: i64, info: UserInfo, now: i64) !i64 {
-        if (try self.store.findIdentityLink(provider_id, info.subject)) |link| {
-            defer link.free(self.allocator);
-            return link.user_id;
-        }
-        const existing_id: ?i64 = if (info.email.len > 0) try self.store.findUserIdByEmail(info.email, tenant_id) else null;
+        const users = self.users orelse return error.Unexpected;
+        if (try self.findLinkedUserId(provider_id, info.subject)) |uid| return uid;
+        const existing_id: ?i64 = if (info.email.len > 0) try users.findUserIdByEmail(info.email, tenant_id) else null;
         switch (decideProvision(null, existing_id, info.email_verified)) {
             .link_existing => {
                 const uid = existing_id.?;
-                _ = try self.store.createIdentityLink(tenant_id, provider_id, uid, info.subject, info.email, now);
+                try self.linkIdentity(tenant_id, provider_id, uid, info.subject, info.email, now);
                 return uid;
             },
             .conflict => return error.EmailNotVerified,
@@ -360,8 +402,8 @@ pub const IdpService = struct {
                     break :blk g;
                 };
                 const name: []const u8 = if (info.name.len > 0) info.name else email;
-                const uid = try self.store.createFederatedUser(name, email, tenant_id, info.email_verified, now);
-                _ = try self.store.createIdentityLink(tenant_id, provider_id, uid, info.subject, info.email, now);
+                const uid = try users.createFederatedUser(name, email, tenant_id, info.email_verified, now);
+                try self.linkIdentity(tenant_id, provider_id, uid, info.subject, info.email, now);
                 return uid;
             },
             .reuse_link => unreachable,

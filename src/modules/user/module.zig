@@ -6,7 +6,7 @@ const zmodu = @import("zmodu");
 pub const info = zmodu.api.Module{
     .name = "user",
     .description = "user domain (users + password reset tokens)",
-    .dependencies = &.{},
+    .dependencies = &.{ "audit", "eventstore" },
     .is_internal = false,
 };
 

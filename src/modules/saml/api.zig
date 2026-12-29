@@ -5,8 +5,7 @@ const http = zmodu.http;
 const mw = @import("../../middleware/auth.zig");
 const service = @import("service.zig");
 const config = @import("config.zig");
-const idp_persist = @import("../mfa/persistence.zig");
-const user_persist = @import("../user/persistence.zig");
+const idp_svc = @import("../mfa/service_idp.zig");
 const audit_svc = @import("../audit/service.zig");
 const xml = @import("xml.zig");
 const pem = @import("pem.zig");
@@ -16,13 +15,13 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
     return struct {
         const Self = @This();
         svc: *Service,
-        mfa_store: *idp_persist.MfaStore,
+        idp: *idp_svc.IdpService,
         users: *UserService,
         default_tenant_id: i64,
         audit: ?*audit_svc.AuditService = null,
 
-        pub fn init(svc: *Service, mfa_store: *idp_persist.MfaStore, users: *UserService, default_tenant_id: i64) Self {
-            return .{ .svc = svc, .mfa_store = mfa_store, .users = users, .default_tenant_id = default_tenant_id };
+        pub fn init(svc: *Service, idp: *idp_svc.IdpService, users: *UserService, default_tenant_id: i64) Self {
+            return .{ .svc = svc, .idp = idp, .users = users, .default_tenant_id = default_tenant_id };
         }
 
         const LoadedProvider = struct {
@@ -47,8 +46,8 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
         }
 
         fn loadConfig(self: *Self, provider_id: i64) !?LoadedProvider {
-            const row = (try self.mfa_store.getIdp(provider_id)) orelse return null;
-            defer row.free(self.mfa_store.allocator);
+            const row = (try self.idp.getIdp(provider_id)) orelse return null;
+            defer row.free(self.idp.allocator);
             if (!row.enabled) return null;
             if (!std.ascii.eqlIgnoreCase(row.provider_type, "saml")) return null;
             const cfg = config.fromJson(self.svc.allocator, row.config) catch return null;
@@ -111,7 +110,7 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
             const state = try std.fmt.allocPrint(self.svc.allocator, "_{s}", .{&hexbuf});
             defer self.svc.allocator.free(state);
             const now = zmodu.time.wallClockSeconds(self.svc.io);
-            _ = try self.mfa_store.createFederatedState(loaded.tenant_id, id, state, redirect_to, now + 600, now);
+            try self.idp.createFederatedState(loaded.tenant_id, id, state, redirect_to, now + 600, now);
             const req_b64 = try self.svc.buildAuthnRequestForProvider(id, cfg.sso_url, state, now, cfg.name_id_format);
             defer self.svc.allocator.free(req_b64);
             const req_enc = try urlEncodeComponent(self.svc.allocator, req_b64);
@@ -224,28 +223,11 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
             var redirect_owned: ?[]const u8 = null;
             defer if (redirect_owned) |r| self.svc.allocator.free(r);
             {
-                const row = self.mfa_store.findFederatedState(state) catch {
+                var st = self.idp.consumeState(id, state, zmodu.time.wallClockSeconds(self.svc.io)) catch {
                     ctx.status_code = 400;
                     return;
                 };
-                if (row == null) {
-                    ctx.status_code = 400;
-                    return;
-                }
-                var st = row.?;
                 defer st.free(self.svc.allocator);
-                if (st.provider_id != id or st.used or st.expires_at < zmodu.time.wallClockSeconds(self.svc.io)) {
-                    ctx.status_code = 400;
-                    return;
-                }
-                const consumed = self.mfa_store.markFederatedStateUsed(st.id, zmodu.time.wallClockSeconds(self.svc.io)) catch {
-                    ctx.status_code = 500;
-                    return;
-                };
-                if (!consumed) {
-                    ctx.status_code = 400; // concurrent login already consumed the state
-                    return;
-                }
                 if (st.redirect_to.len > 0 and std.mem.startsWith(u8, st.redirect_to, "/") and !std.mem.startsWith(u8, st.redirect_to, "//")) {
                     redirect_owned = try self.svc.allocator.dupe(u8, st.redirect_to);
                     redirect_to = redirect_owned.?;
@@ -275,9 +257,8 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
             // Resolve local user: (1) existing IdentityLink by (provider_id, NameID),
             // (2) tenant-scoped email match + link, (3) JIT federated user creation + link.
             const user_id: i64 = blk: {
-                if (try self.mfa_store.findIdentityLink(id, facts.name_id)) |link| {
-                    defer link.free(self.mfa_store.allocator);
-                    break :blk link.user_id;
+                if (try self.idp.findLinkedUserId(id, facts.name_id)) |linked_uid| {
+                    break :blk linked_uid;
                 }
                 const raw_email = if (facts.email.len > 0) facts.email else facts.name_id;
                 if (raw_email.len == 0 or std.mem.indexOfScalar(u8, raw_email, '@') == null) {
@@ -290,16 +271,16 @@ pub fn SamlApi(comptime Service: type, comptime UserService: type) type {
                 };
                 defer self.svc.allocator.free(norm_email);
 
-                if (try self.mfa_store.findUserIdByEmail(norm_email, tenant_id)) |existing_uid| {
-                    _ = self.mfa_store.createIdentityLink(tenant_id, id, existing_uid, facts.name_id, norm_email, now) catch {};
+                if (try self.users.findUserIdByEmail(norm_email, tenant_id)) |existing_uid| {
+                    self.idp.linkIdentity(tenant_id, id, existing_uid, facts.name_id, norm_email, now) catch {};
                     break :blk existing_uid;
                 }
                 const display_name = if (facts.name.len > 0) facts.name else norm_email;
-                const new_uid = self.users.store.createUser(display_name, norm_email, user_persist.FEDERATED_PASSWORD_MARKER, true, false, tenant_id, now) catch {
+                const new_uid = self.users.createFederatedUser(display_name, norm_email, tenant_id, true, now) catch {
                     ctx.status_code = 500;
                     return;
                 };
-                _ = self.mfa_store.createIdentityLink(tenant_id, id, new_uid, facts.name_id, norm_email, now) catch {};
+                self.idp.linkIdentity(tenant_id, id, new_uid, facts.name_id, norm_email, now) catch {};
                 break :blk new_uid;
             };
 

@@ -5,7 +5,7 @@ pub const info = zmodu.api.Module{
     .name = "audit",
     .description = "admin audit trail: who did what, when, from where",
     .dependencies = &.{},
-    .is_internal = true,
+    .is_internal = false,
 };
 
 pub fn init() !void {}

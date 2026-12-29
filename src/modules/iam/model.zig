@@ -19,6 +19,7 @@
 
 const zent = @import("zent");
 const field = zent.core.field;
+const index = zent.core.index;
 const Schema = zent.core.schema.Schema;
 
 /// An Organization - the multi-tenant core. Projects
@@ -93,6 +94,11 @@ pub const RoleAssignment = Schema("RoleAssignment", .{
         field.Int("user_id"),
         field.Int("role_id"),
         field.Int("project_id").Default(0),
+    },
+    .indexes = &.{
+        // Hot-path lookup: roles for (tenant, user, project) on every
+        // authorized request. Without this index the table is fully scanned.
+        index.Named("role_assignment_tenant_user_project", &.{ "tenant_id", "user_id", "project_id" }),
     },
     .mixins = &.{zent.core.mixin.TimeMixin},
 });

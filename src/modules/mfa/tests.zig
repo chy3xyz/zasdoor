@@ -5,20 +5,21 @@
 //! userinfo / id_token extraction, and find-or-create + identity linking
 //! against an in-memory SQLite store.
 const std = @import("std");
+const zmodu = @import("zmodu");
 const db_mod = @import("../../db.zig");
 const schema = @import("../../schema.zig");
-const user_mod = @import("../user/root.zig");
+const user_mod = @import("../user/service.zig");
 const persist = @import("persistence.zig");
-const idp = @import("idp.zig");
+const idp = @import("service_idp.zig");
 
 /// Minimal in-memory store helper (same shape as src/tests.zig openMemory,
 /// but only migrates the schema groups this module touches).
 fn openMemory(allocator: std.mem.Allocator) !db_mod.StoreEnv(schema.infos, .{
-    user_mod.persistence.infos,
+    user_mod.infos,
     persist.infos,
 }) {
     return db_mod.StoreEnv(schema.infos, .{
-        user_mod.persistence.infos,
+        user_mod.infos,
         persist.infos,
     }).open(allocator, .sqlite, ":memory:");
 }
@@ -147,8 +148,10 @@ test "mfa idp: find-or-create + identity link (in-memory store)" {
     var env = try openMemory(allocator);
     defer env.deinit();
     var store = persist.MfaStore.init(allocator, env.client);
-    var user_store = user_mod.persistence.UserStore.init(allocator, env.client);
-    var svc = idp.IdpService.init(allocator, &store);
+    var user_store = user_mod.UserStore.init(allocator, env.client);
+    var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "mfa-idp-test-secret" });
+    var user_svc = user_mod.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
+    var svc = idp.IdpService.initWithUsers(allocator, &store, &user_svc);
 
     const id = try svc.create(1, "Google", "oidc", sample_config, 100);
 

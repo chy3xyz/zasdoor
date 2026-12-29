@@ -2,6 +2,12 @@
 //! schema-as-code → make zent client. Driver choice is driven by config
 //! at runtime so the same binary works against a local sqlite file or a
 //! production Postgres instance.
+//!
+//! SQLite keeps a single connection (the driver serialises access with its own
+//! mutex). PostgreSQL is fronted by zent's `ConnPool`: a raw `PostgresDriver`
+//! is not safe to share between HTTP threads, and the pool borrows one
+//! connection per statement/transaction while keeping the same `Driver`
+//! surface for the generated client.
 
 const std = @import("std");
 const zent = @import("zent");
@@ -11,11 +17,22 @@ pub const DriverKind = enum {
     postgres,
 };
 
-/// RAII wrapper over the shared zent store: owns the driver, migrates each
+const PgPool = zent.sql_pool.ConnPool(zent.sql_postgres.PostgresDriver);
+
+const PgConnectCtx = struct {
+    dsn: []u8,
+};
+
+fn connectPg(ctx: ?*anyopaque, allocator: std.mem.Allocator) anyerror!zent.sql_postgres.PostgresDriver {
+    const c: *PgConnectCtx = @ptrCast(@alignCast(ctx orelse return error.InvalidPgConnectContext));
+    return zent.sql_postgres.PostgresDriver.connect(allocator, c.dsn);
+}
+
+/// RAII wrapper over the shared zent store: owns the driver/pool, migrates each
 /// schema group (small comptime graphs — zent's migration generator has a
 /// per-call branch quota), and exposes one type-safe client for all tables.
 ///
-/// The driver lives on the heap: `makeClient` captures `driver.asDriver()`
+/// The driver/pool lives on the heap: `makeClient` captures `driver.asDriver()`
 /// which is a pointer, so the driver must outlive `open`'s frame (a value
 /// copy of `Self` is returned). Heap allocation keeps that pointer stable.
 pub fn StoreEnv(comptime ClientInfos: anytype, comptime MigrateGroups: anytype) type {
@@ -23,7 +40,8 @@ pub fn StoreEnv(comptime ClientInfos: anytype, comptime MigrateGroups: anytype) 
         allocator: std.mem.Allocator,
         kind: DriverKind,
         sqlite: ?*zent.sql_sqlite.SQLiteDriver = null,
-        pg: ?*zent.sql_postgres.PostgresDriver = null,
+        pg_pool: ?*PgPool = null,
+        pg_ctx: ?*PgConnectCtx = null,
         client: zent.codegen.client.Client(ClientInfos),
 
         const Self = @This();
@@ -47,18 +65,41 @@ pub fn StoreEnv(comptime ClientInfos: anytype, comptime MigrateGroups: anytype) 
                     self.client = zent.codegen.client.makeClient(ClientInfos, allocator, driver.asDriver());
                 },
                 .postgres => {
-                    const driver = try allocator.create(zent.sql_postgres.PostgresDriver);
-                    errdefer allocator.destroy(driver);
-                    driver.* = try zent.sql_postgres.PostgresDriver.connect(allocator, dsn);
-                    errdefer driver.close();
+                    // Keep the DSN alive for the lifetime of the pool: connectCtx
+                    // is called lazily when the pool opens replacement connections.
+                    const dsn_copy = try allocator.dupe(u8, dsn);
+                    errdefer allocator.free(dsn_copy);
+                    const ctx = try allocator.create(PgConnectCtx);
+                    errdefer allocator.destroy(ctx);
+                    ctx.* = .{ .dsn = dsn_copy };
+
+                    const pool = try allocator.create(PgPool);
+                    errdefer allocator.destroy(pool);
+                    var opts = PgPool.Options.productionRecommended();
+                    opts.connect_ctx = ctx;
+                    opts.connectCtx = connectPg;
+                    pool.* = try PgPool.init(allocator, opts);
+                    errdefer pool.deinit();
+
+                    // Run migrations on one checked-out lease rather than paying a
+                    // borrow + health-check ping per DDL statement.
+                    var lease = try pool.lease();
+                    defer lease.release();
                     inline for (MigrateGroups) |gi| {
-                        try zent.sql_schema.migrateSchema(allocator, driver.asDriver(), gi);
+                        try zent.sql_schema.migrateSchema(allocator, lease.asDriver(), gi);
                     }
-                    self.pg = driver;
-                    self.client = zent.codegen.client.makeClient(ClientInfos, allocator, driver.asDriver());
+
+                    self.pg_ctx = ctx;
+                    self.pg_pool = pool;
+                    self.client = zent.codegen.client.makeClient(ClientInfos, allocator, pool.asDriver());
                 },
             }
             return self;
+        }
+
+        /// Lightweight connectivity probe for readiness checks.
+        pub fn ping(self: *Self) !void {
+            return self.client.driver.ping();
         }
 
         pub fn deinit(self: *Self) void {
@@ -70,9 +111,13 @@ pub fn StoreEnv(comptime ClientInfos: anytype, comptime MigrateGroups: anytype) 
                     }
                 },
                 .postgres => {
-                    if (self.pg) |d| {
-                        d.close();
-                        self.allocator.destroy(d);
+                    if (self.pg_pool) |p| {
+                        p.deinit();
+                        self.allocator.destroy(p);
+                    }
+                    if (self.pg_ctx) |c| {
+                        self.allocator.free(c.dsn);
+                        self.allocator.destroy(c);
                     }
                 },
             }

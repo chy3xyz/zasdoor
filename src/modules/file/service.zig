@@ -107,6 +107,10 @@ pub const FileService = struct {
     }
 
     /// Delete metadata and the disk file.
+    pub fn countAll(self: *FileService) !i64 {
+        return self.store.countAll();
+    }
+
     pub fn delete(self: *FileService, id: i64) !void {
         const row_opt = try self.store.getById(id);
         const row = row_opt orelse return;

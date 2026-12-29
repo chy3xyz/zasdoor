@@ -5,6 +5,8 @@ const std = @import("std");
 const zmodu = @import("zmodu");
 const persist = @import("persistence.zig");
 
+pub const IamStore = persist.IamStore;
+pub const infos = persist.infos;
 pub const OrganizationRow = persist.OrganizationRow;
 pub const OrgListResult = persist.OrgListResult;
 pub const ProjectRow = persist.ProjectRow;

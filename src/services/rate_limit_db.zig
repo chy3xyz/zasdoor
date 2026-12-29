@@ -61,8 +61,10 @@ pub const Store = struct {
     /// Atomically reserve one request in the current window.
     /// Returns true when the request is allowed (count <= max), false when the
     /// limit is exceeded. A window older than window_seconds is reset.
-    /// Retries once on a concurrent first-insert unique-key race before
-    /// failing closed so cold-start bursts from a new IP do not get spurious 429s.
+    ///
+    /// One upsert statement does the whole check-and-increment (and resets an
+    /// expired window) atomically, so there is no read-modify-write race and no
+    /// per-request transaction round trip on the hot path.
     pub fn checkAndIncrement(
         self: *Store,
         scope: []const u8,
@@ -71,17 +73,10 @@ pub const Store = struct {
         window_seconds: i64,
         now: i64,
     ) !bool {
-        if (self.checkAndIncrementInner(scope, key, max, window_seconds, now)) |allowed| {
-            return allowed;
-        } else |_| {
-            // A concurrent first request for the same (scope, key) can win the
-            // unique-index insert between SELECT and INSERT; one immediate
-            // retry lands on the UPDATE branch instead of falsely returning 429.
-            return self.checkAndIncrementInner(scope, key, max, window_seconds, now) catch |err| {
-                std.log.warn("[rate_limit_db] checkAndIncrement failed for {s}/{s}: {s} (fail-closed)", .{ scope, key, @errorName(err) });
-                return false;
-            };
-        }
+        return self.checkAndIncrementInner(scope, key, max, window_seconds, now) catch |err| {
+            std.log.warn("[rate_limit_db] checkAndIncrement failed for {s}/{s}: {s} (fail-closed)", .{ scope, key, @errorName(err) });
+            return false;
+        };
     }
 
     fn checkAndIncrementInner(
@@ -92,43 +87,39 @@ pub const Store = struct {
         window_seconds: i64,
         now: i64,
     ) !bool {
-        var tx = try zent.codegen.beginTx(@import("../schema.zig").infos, self.client);
-        defer tx.deinit();
+        const upsert_sql =
+            \\INSERT INTO "rate_limit_counter" ("scope", "rate_key", "window_start", "count")
+            \\VALUES (?, ?, ?, 1)
+            \\ON CONFLICT ("scope", "rate_key") DO UPDATE SET
+            \\    "count" = CASE WHEN ? - "rate_limit_counter"."window_start" > ? THEN 1 ELSE "rate_limit_counter"."count" + 1 END,
+            \\    "window_start" = CASE WHEN ? - "rate_limit_counter"."window_start" > ? THEN ? ELSE "rate_limit_counter"."window_start" END
+            \\RETURNING "count"
+        ;
+        const driver = self.client.driver;
+        const dialect = driver.dialect();
+        var translated: ?[]u8 = null;
+        defer if (translated) |sql_text| self.allocator.free(sql_text);
+        const sql_text: []const u8 = if (dialect.kind() == .postgres) blk: {
+            translated = try zent.sql_dialect.translatePlaceholdersAlloc(dialect, self.allocator, upsert_sql);
+            break :blk translated.?;
+        } else upsert_sql;
 
-        const preds = tx.client.rate_limit_counter.predicates;
-        const scope_q = preds.scopeEQ(.{ .string = scope });
-        const key_q = preds.rate_keyEQ(.{ .string = key });
-        var row = try zent.crud_helpers.first(tx.client.rate_limit_counter, .{ scope_q, key_q });
-        if (row) |*e| {
-            defer zent.codegen.deinitEntity(infos, RateLimitCounterInfo, e, self.allocator);
-            var count: i64 = e.count;
-            var window_start: i64 = e.window_start;
-            if (now - window_start > window_seconds) {
-                count = 1;
-                window_start = now;
-            } else {
-                count += 1;
-            }
-            var u = tx.client.rate_limit_counter.Update();
-            defer u.deinit();
-            _ = try u.setFieldValue("count", count);
-            _ = try u.setFieldValue("window_start", window_start);
-            _ = try u.Where(.{ scope_q, key_q });
-            _ = try u.Save();
-            try tx.commit();
-            return count <= @as(i64, @intCast(max));
-        }
-
-        var b = try tx.client.rate_limit_counter.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("scope", scope);
-        _ = try b.setFieldValue("rate_key", key);
-        _ = try b.setFieldValue("window_start", now);
-        _ = try b.setFieldValue("count", 1);
-        var created = try b.Save();
-        defer zent.codegen.deinitEntity(infos, RateLimitCounterInfo, &created, self.allocator);
-        try tx.commit();
-        return max >= 1;
+        const args = [_]zent.sql.Value{
+            .{ .string = scope },
+            .{ .string = key },
+            .{ .int = now },
+            .{ .int = now },
+            .{ .int = window_seconds },
+            .{ .int = now },
+            .{ .int = window_seconds },
+            .{ .int = now },
+        };
+        var rows = try driver.query(sql_text, &args);
+        defer rows.deinit();
+        const row = rows.next() orelse return error.RateLimitUpsertFailed;
+        if (rows.nextError()) |err| return err;
+        const count = row.getInt(0) orelse return error.RateLimitUpsertFailed;
+        return count <= @as(i64, @intCast(max));
     }
 
     /// Cron sweep: delete counters whose window start is older than

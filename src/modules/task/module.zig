@@ -4,7 +4,7 @@ const zmodu = @import("zmodu");
 pub const info = zmodu.api.Module{
     .name = "task",
     .description = "durable background task queue (enqueue/claim/retry)",
-    .dependencies = &.{},
+    .dependencies = &.{ "user", "audit" },
     .is_internal = false,
 };
 

@@ -4,7 +4,7 @@
 const std = @import("std");
 const zmodu = @import("zmodu");
 const persist = @import("persistence.zig");
-const oauth_jwt = @import("../oauth/jwt.zig");
+const oauth_service = @import("../oauth/service.zig");
 const user_svc = @import("../user/service.zig");
 
 pub const AgentRow = persist.AgentRow;
@@ -171,7 +171,7 @@ pub const AgentService = struct {
     /// validly signed agent token — including human tokens whose `sub` is a
     /// numeric user id. Used to distinguish machine callers from admins.
     pub fn agentIdFromToken(self: *AgentService, token: []const u8) ?i64 {
-        const payload = oauth_jwt.verify(self.allocator, self.sec.module.jwt_secret, token) catch return null;
+        const payload = oauth_service.verifyJwt(self.allocator, self.sec.module.jwt_secret, token) catch return null;
         defer self.allocator.free(payload);
         const parsed = std.json.parseFromSlice(std.json.Value, self.allocator, payload, .{}) catch return null;
         defer parsed.deinit();
@@ -348,7 +348,7 @@ pub const AgentService = struct {
         try payload.appendSlice(self.allocator, obj.items);
         try payload.append(self.allocator, '}');
 
-        const tok = try oauth_jwt.sign(self.allocator, self.sec.module.jwt_secret, payload.items);
+        const tok = try oauth_service.signJwt(self.allocator, self.sec.module.jwt_secret, payload.items);
         return tok;
     }
 };

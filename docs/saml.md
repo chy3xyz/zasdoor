@@ -8,7 +8,7 @@
 | Deliverable | `docs/saml.md` (this file). Code, migrations, OpenAPI and README are separate tasks |
 | Zig | 0.17.0 (`build.zig.zon` `minimum_zig_version = "0.17.0"`) |
 | Related docs | [oauth.md](oauth.md), [iam.md](iam.md), [mfa.md](mfa.md), [development-guide.md](development-guide.md) |
-| Related code | `src/modules/mfa/idp.zig`, `idp_api.zig`, `persistence.zig`, `model.zig`, `src/modules/user/service.zig`, `src/modules/oauth/api.zig`, `src/main.zig`, `src/schema.zig`, `src/config.zig` |
+| Related code | `src/modules/mfa/service_idp.zig`, `idp_api.zig`, `persistence.zig`, `model.zig`, `src/modules/user/service.zig`, `src/modules/oauth/api.zig`, `src/main.zig`, `src/schema.zig`, `src/config.zig` |
 
 This document is deliberately concrete: struct names, field names, endpoint
 paths, error names and storage tables are the contract the implementation
@@ -80,7 +80,7 @@ Decisions locked by this design:
 
 | # | Decision | Rationale |
 | --- | --- | --- |
-| D1 | Reuse `IdentityProvider` (`provider_type = "saml"`) and store the SAML config in its existing `config` JSON column | Same lifecycle/tenant/enabled semantics as OIDC; `IdentityLink.provider_id` already points at it; the config-JSON pattern is established (`idp.zig:124`). No new provider table. |
+| D1 | Reuse `IdentityProvider` (`provider_type = "saml"`) and store the SAML config in its existing `config` JSON column | Same lifecycle/tenant/enabled semantics as OIDC; `IdentityLink.provider_id` already points at it; the config-JSON pattern is established (`service_idp.zig:124`). No new provider table. |
 | D2 | SP-initiated SSO only in v1: HTTP-Redirect `AuthnRequest`, HTTP-POST `Response`. IdP-initiated SSO is a small, explicit opt-in (P6); SLO is out of scope | The 80% enterprise case; SLO is a separate state machine with its own replay/validation risks. |
 | D3 | No SP signing and no XML encryption in v1 | Zig 0.17 std has **no RSA private-key signing** and no XML encryption. Both are optional in SAML; every target IdP can be configured to accept unsigned AuthnRequests and unencrypted assertions. |
 | D4 | Build the XML parser, exclusive c14n and DSig layer in pure Zig; validate against W3C c14n vectors and captured IdP responses before committing | No XML/c14n in `std`; a purpose-built, fail-closed subset is smaller than embedding libxml2. P0 is a hard go/no-go gate with libxml2 as fallback. |
@@ -183,10 +183,10 @@ about defaults.
   `createFederatedState` / `findFederatedState` / `markFederatedStateUsed`
   (`persistence.zig:262-312`), with expired-row purge
   (`persistence.zig:315`).
-- **JIT provisioning**: `IdpService.resolveLocalUser` (`idp.zig:316`) uses
+- **JIT provisioning**: `IdpService.resolveLocalUser` (`service_idp.zig:316`) uses
   `findUserIdByEmail` (tenant-scoped, `persistence.zig:328`),
   `createFederatedUser` (writes `FEDERATED_PASSWORD_MARKER = "!federated"`,
-  `persistence.zig:35,340`), and `decideProvision` (`idp.zig:89`).
+  `persistence.zig:35,340`), and `decideProvision` (`service_idp.zig:89`).
 - **Session minting**: `user_svc.getUserById` + `users.sec.module.generateTokenWithTenantAndVersion(uid, roles, tenant, token_version)`
   (`idp_api.zig:186`; canonical path `user/service.zig:424`).
 - **Route patterns**: root-level public protocol routes are registered
@@ -215,7 +215,7 @@ about defaults.
 2. `createIdp` forces `enabled = true` (`persistence.zig:156`) and there is no
    update/delete API, so a certificate cannot be rotated. Add
    `PUT/DELETE /api/v1/mfa/idps/{id}`.
-3. `startLogin` never checks `enabled` (`idp.zig:229`) and `idp_api`
+3. `startLogin` never checks `enabled` (`service_idp.zig:229`) and `idp_api`
    admin routes only require a valid JWT (`idp_api.zig:28`), not an admin
    role. Copy the `requireAdmin` pattern from `iam/api.zig:60`.
 4. `markFederatedStateUsed` is unconditional (`persistence.zig:304`); use a
@@ -224,7 +224,7 @@ about defaults.
    `ReusedState`.
 5. OIDC `resolveLocalUser` passes the provider email to
    `findUserIdByEmail`/`createFederatedUser` without lowercasing
-   (`idp.zig:321-338`), while `user/service.zig:312` normalizes email with
+   (`service_idp.zig:321-338`), while `user/service.zig:312` normalizes email with
    `std.ascii.allocLowerString`. The SAML path must trim + lowercase before
    lookup/create.
 
@@ -299,7 +299,7 @@ The flow is:
 1. ACS validates the Response — no user/session state is written before the
    signature and assertion checks pass.
 2. ACS creates a `SamlLoginTicket` row: 32 random bytes hex (`/dev/urandom`
-   via the same helper pattern as `idp.zig:450`), `user_id`, `provider_id`,
+   via the same helper pattern as `service_idp.zig:450`), `user_id`, `provider_id`,
    `tenant_id`, `redirect_to` (copied from the consumed `FederatedState`, or
    the provider's default), `expires_at = now + 60`, `used = false`.
 3. `303 Location: {app_host}/saml/complete?ticket=<hex>`.
@@ -351,7 +351,7 @@ Store SAML settings as typed JSON in the existing `config` Text column with
 `provider_type = "saml"`. This keeps one provider lifecycle, one tenant
 column, one `enabled` flag and one `IdentityLink.provider_id` namespace.
 `docs/iam.md` `3/`4 already establishes JSON config for providers, and
-`idp.zig:124` shows the parse/validate pattern to mirror.
+`service_idp.zig:124` shows the parse/validate pattern to mirror.
 
 Rejected alternatives:
 
@@ -535,7 +535,7 @@ duplicate delivery after step 12.
 **Step 3 — base64 decode**
 
 `std.base64.standard.Decoder.calcSizeForSlice` / `.decode` (pattern already
-used in `idp.zig:409`), with ASCII whitespace stripped first. Reject invalid
+used in `service_idp.zig:409`), with ASCII whitespace stripped first. Reject invalid
 characters, wrong padding, decoded length mismatch.
 
 **Step 4 — XML parse**
@@ -1019,7 +1019,7 @@ deployment).
 - Escape XML in text/attributes; the URLs are config-derived but still
   escaped.
 - `SAMLRequest = base64_standard(raw_deflate(xml))`, then URL-encode with the
-  existing `idp.appendFormValue` (`idp.zig:435`).
+  existing `idp.appendFormValue` (`service_idp.zig:435`).
 - `RelayState = request ID` (same value as `FederatedState.state`), also
   URL-encoded.
 - Append to `sso_url` with `?`/`&` handling; reject `sso_url` containing a
@@ -1050,7 +1050,7 @@ Attribute values are never rendered back to the browser.
 
 ### 6.2 Find-or-create decision
 
-Reuse the OIDC decision logic (`idp.zig:89`) with SAML inputs:
+Reuse the OIDC decision logic (`service_idp.zig:89`) with SAML inputs:
 
 ```
 link = findIdentityLink(provider_id, NameID)
@@ -1089,7 +1089,7 @@ SAML attribute values are untrusted strings. Normalize before any lookup or
 insert: trim ASCII whitespace, lowercase ASCII, reject control characters and
 length > 320. This mirrors `normalizeEmail` (`user/service.zig:312`, currently
 private — either export it or replicate the two-line implementation in
-`saml/service.zig`). The OIDC path does not normalize (`idp.zig:321`), which
+`saml/service.zig`). The OIDC path does not normalize (`service_idp.zig:321`), which
 is a latent inconsistency; do not copy it.
 
 ### 6.4 Tenant handling
@@ -1710,7 +1710,7 @@ HEAD `854ccd5` plus in-flight worktree changes):
 
 - `src/modules/mfa/model.zig:37,62,110` — IdentityProvider / IdentityLink / FederatedState.
 - `src/modules/mfa/persistence.zig:35,148,185,304,328,340` — marker, provider CRUD, email scoping, provisioning.
-- `src/modules/mfa/idp.zig:89,124,229,316,435,450` — decision, config parse, state, provisioning, form encoding, randomness.
+- `src/modules/mfa/service_idp.zig:89,124,229,316,435,450` — decision, config parse, state, provisioning, form encoding, randomness.
 - `src/modules/mfa/idp_api.zig:28,100,135,186` — route pattern, params, callback, JWT minting.
 - `src/modules/user/service.zig:312,424` — email normalization, session issuance.
 - `src/modules/oauth/api.zig:28,239` — root route registration, redirect pattern.

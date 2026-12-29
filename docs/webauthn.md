@@ -1,7 +1,7 @@
 # WebAuthn / Passkey (ES256)
 
 Status: MVP — registration and assertion verification with attestation
-`none`. Implemented in `src/modules/mfa/webauthn.zig` (ceremonies),
+`none`. Implemented in `src/modules/mfa/service_webauthn.zig` (ceremonies),
 `webauthn_api.zig` (HTTP), and `cbor.zig` (minimal CBOR decoder).
 
 ## Configuration

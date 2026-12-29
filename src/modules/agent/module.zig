@@ -4,7 +4,7 @@ const zmodu = @import("zmodu");
 pub const info = zmodu.api.Module{
     .name = "agent",
     .description = "AI agent identity (owner, capabilities, budget, delegation)",
-    .dependencies = &.{},
+    .dependencies = &.{ "user", "oauth", "audit" },
     .is_internal = false,
 };
 

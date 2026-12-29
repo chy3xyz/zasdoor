@@ -8,7 +8,6 @@
 const std = @import("std");
 const zmodu = @import("zmodu");
 const http = zmodu.http;
-const user_persist = @import("../modules/user/persistence.zig");
 
 /// Context attribute names set by zmodu's built-in JWT middleware
 /// (`verifyJwtLoadPermsAndNext` in `api/Middleware.zig`).
@@ -30,11 +29,16 @@ pub fn authTenantId(ctx: *http.Context) ?i64 {
 
 /// 挂载在 `jwtAuthWithSecurity` 之后:比对 JWT 的 `ver` claim 与数据库中的
 /// 用户凭证版本;改密/踢下线(版本递增)后旧 token 立即失效(401)。
-pub fn tokenVersionGuard(sec: *zmodu.security.AppSecurity, user_store: *user_persist.UserStore) http.Middleware {
+///
+/// `user_store` is duck-typed (anytype) so this shared middleware does not
+/// need to import the user module's private persistence layer; callers pass
+/// their `UserService.store` (or any object with `getTokenVersion`).
+pub fn tokenVersionGuard(sec: *zmodu.security.AppSecurity, user_store: anytype) http.Middleware {
+    const StorePtr = @TypeOf(user_store);
     // 模块级 static:Zig 内嵌 fn 无法捕获外层参数(与 zmodu 中间件同模式)。
     const S = struct {
         var stored_sec: *zmodu.security.AppSecurity = undefined;
-        var stored_store: *user_persist.UserStore = undefined;
+        var stored_store: StorePtr = undefined;
     };
     S.stored_sec = sec;
     S.stored_store = user_store;

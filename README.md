@@ -7,7 +7,7 @@
 Organizations, projects, applications, roles, OAuth2/OIDC, MFA, SIWE — with a Zig backend and a SolidJS admin console.
 
 [![Zig](https://img.shields.io/badge/Zig-0.17-orange?logo=zig&logoColor=white)](https://ziglang.org)
-[![zmodu](https://img.shields.io/badge/zmodu-v0.44.0-blue)](https://github.com/chy3xyz/zmodu)
+[![zmodu](https://img.shields.io/badge/zmodu-v0.45.0-blue)](https://github.com/chy3xyz/zmodu)
 [![zent](https://img.shields.io/badge/zent-ORM-6b46c1)](https://github.com/chy3xyz/zent)
 [![SolidJS](https://img.shields.io/badge/Frontend-SolidJS-2c4f7c?logo=solid&logoColor=white)](https://www.solidjs.com)
 [![Tests](https://img.shields.io/badge/tests-166%20backend%20%2B%205%20frontend-green)]()
@@ -238,7 +238,7 @@ cd web && pnpm run typecheck && pnpm run test && pnpm run build   # vitest + bui
 | ✅ Done | **Streaming chat** — Agent `chatStream` + `on_delta` (zmodu v0.15.16); SSE reasoning/delta/done feed with typing effect, JSON fallback |
 | ✅ Done | **Run usage audit** — zmodu v0.15.17 `Metrics.toStats()`; every AI run persists tokens/steps/tool-call usage, admin runs table shows it |
 | ✅ Done | **Streaming tool-JSON fix** — zmodu v0.15.18; SkillRegistry tools_json emits valid JSON so models no longer reject tool schemas |
-| ✅ Done | **Deps at latest** — Zig 0.17.1 + zmodu v0.44.0 + zent v1.0.0 (pinned in CI/Docker) |
+| ✅ Done | **Deps at latest** — Zig 0.17.1 + zmodu v0.45.0 + zent v1.1.1 (pinned in CI/Docker) |
 
 ---
 

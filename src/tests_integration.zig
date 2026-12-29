@@ -78,9 +78,9 @@ fn openMemory(allocator: std.mem.Allocator) !db_mod.StoreEnv(schema.infos, .{
     }).open(allocator, .sqlite, ":memory:");
 }
 
-/// Static store handle for the /api/v1/health/ready probe handler.
+/// Static client handle for the /api/v1/health/ready probe handler.
 const ReadyProbe = struct {
-    var user_store: *user.persistence.UserStore = undefined;
+    var client: schema.Client = undefined;
 };
 
 /// Full in-place wiring of the HTTP stack under test. The APIs are fields (not
@@ -149,7 +149,7 @@ const Harness = struct {
         h.agent_api = agent.api.AgentApi(agent.service.AgentService, user.service.UserService).init(&h.agent_svc, &h.user_svc, 1);
 
         h.server = zmodu.http.Server.init(io, h.server_allocator, 0);
-        ReadyProbe.user_store = &h.user_store;
+        ReadyProbe.client = client;
         // OAuth / OIDC protocol endpoints live at the server root.
         try h.oauth_api.registerRoutes(&h.server);
         h.router = zmodu.http.Router(void).init(io, h.server_allocator, &h.server, &h.router_state);
@@ -163,13 +163,10 @@ const Harness = struct {
             .path = "api/v1/health/ready",
             .handler = struct {
                 fn handle(ctx: *zmodu.http.Context) !void {
-                    var probe = ReadyProbe.user_store.listUsers(1, 1, null, null, null, false) catch {
+                    ReadyProbe.client.driver.ping() catch {
                         try ctx.sendErrorResponse(503, 503, "database unavailable");
                         return;
                     };
-                    // main.zig passes ctx.allocator here, but listUsers allocates rows
-                    // with the store allocator; free with the allocator that owns them.
-                    defer probe.free(ReadyProbe.user_store.allocator);
                     try ctx.json(200, "{\"code\":0,\"msg\":\"ok\",\"data\":{\"status\":\"READY\"}}");
                 }
             }.handle,

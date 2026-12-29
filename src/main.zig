@@ -289,10 +289,10 @@ pub fn main(init: std.process.Init) !void {
         .key_secret = cfg.ai_key_secret,
         .daily_run_limit = cfg.ai_daily_run_limit,
     }, .{
-        .user_store = &store,
-        .task_store = &task_store,
-        .audit_store = &audit_store,
-        .tenant_store = &tenant_store,
+        .user_svc = &user_svc,
+        .task_svc = &task_svc,
+        .audit_svc = &audit_svc,
+        .tenant_svc = &tenant_svc,
         .ai_store = &ai_store,
         .notify_svc = &notify_svc,
     });
@@ -328,7 +328,7 @@ pub fn main(init: std.process.Init) !void {
     authz_api.audit = &audit_svc;
     var mfa_store = mfa.persistence.MfaStore.init(allocator, store_env.client);
     var mfa_svc = mfa.service.MfaService.init(allocator, io, &mfa_store, &sec);
-    var idp_svc = mfa.idp.IdpService.init(allocator, &mfa_store);
+    var idp_svc = mfa.idp.IdpService.initWithUsers(allocator, &mfa_store, &user_svc);
     var webauthn_svc = mfa.webauthn.WebauthnService.init(allocator, io, &mfa_store, &user_svc, .{
         .rp_id = cfg.webauthn_rp_id,
         .rp_name = cfg.webauthn_rp_name,
@@ -348,6 +348,9 @@ pub fn main(init: std.process.Init) !void {
     var saml_svc = saml.service.SamlService.init(allocator, io, &saml_store, cfg.app_host, cfg.app_host);
 
     // ── ZigModu module lifecycle (Application API: scan + validate + start/stop) ──
+    // The comptime ModuleGraph gate walks every declared module and dependency
+    // edge; raise the eval branch quota for the expanded dependency graph.
+    @setEvalBranchQuota(100_000);
     var app = try zmodu.Application.init(io, allocator, "zasdoor", .{
         tenant.module,
         user.module,
@@ -472,21 +475,27 @@ pub fn main(init: std.process.Init) !void {
     mfa_api.login_registry = &login_registry;
     var webauthn_api = mfa.webauthn_api.WebauthnApi(@TypeOf(webauthn_svc), @TypeOf(user_svc)).init(&webauthn_svc, &user_svc, &login_registry, default_tenant_id);
     var orgstruct_api = orgstruct.api.OrgStructApi(@TypeOf(orgstruct_svc), @TypeOf(user_svc)).init(&orgstruct_svc, &user_svc, &audit_svc, default_tenant_id);
-    var saml_api = saml.api.SamlApi(@TypeOf(saml_svc), @TypeOf(user_svc)).init(&saml_svc, &mfa_store, &user_svc, default_tenant_id);
+    var saml_api = saml.api.SamlApi(@TypeOf(saml_svc), @TypeOf(user_svc)).init(&saml_svc, &idp_svc, &user_svc, default_tenant_id);
     saml_api.audit = &audit_svc;
     var scim_api = scim.api.ScimApi(@TypeOf(scim_svc)).init(&scim_svc);
     scim_api.audit = &audit_svc;
     var web3_api = web3.api.Web3Api(@TypeOf(web3_svc), @TypeOf(user_svc)).init(&web3_svc, &user_svc, default_tenant_id);
     var idp_api = mfa.idp_api.IdpApi(@TypeOf(idp_svc), @TypeOf(user_svc)).init(&idp_svc, &user_svc, default_tenant_id);
     idp_api.audit = &audit_svc;
-    var system_api = system.api.SystemApi(@TypeOf(cache), @TypeOf(task_svc)).init(
+    var system_api = system.api.SystemApi(
+        @TypeOf(cache),
+        @TypeOf(task_svc),
+        @TypeOf(user_svc),
+        @TypeOf(file_svc),
+        @TypeOf(notify_svc),
+        @TypeOf(tenant_svc),
+    ).init(
         &cache,
         &task_svc,
         &user_svc,
-        &store,
-        &file_store,
-        &notify_store,
-        &tenant_store,
+        &file_svc,
+        &notify_svc,
+        &tenant_svc,
         io,
         zmodu.time.wallClockSeconds(io),
         @tagName(kind),
@@ -510,10 +519,12 @@ pub fn main(init: std.process.Init) !void {
     const origins = try parseCorsOrigins(allocator, cfg.cors_origins);
     defer allocator.free(origins);
 
-    var access_log = access_log_mod.AccessLog.init(allocator, 4096);
+    var access_log = try access_log_mod.AccessLog.init(allocator, io, 4096);
     defer access_log.deinit();
     var metrics = metrics_mod.Metrics.init(io);
-    try server.addMiddleware(zmodu.http.tracingMiddleware());
+    // Correlation headers only: per-request info logs contend on the global
+    // stderr lock under load. Structured access records stay in the ring log.
+    try server.addMiddleware(zmodu.http.tracingMiddlewareWith(.{ .log_requests = false }));
     var otlp_exporter = otlp.Exporter.init(allocator, io, .{ .endpoint = cfg.otlp_endpoint, .service_name = cfg.otlp_service_name });
     try otlp_exporter.start();
     defer otlp_exporter.deinit();
@@ -559,9 +570,9 @@ pub fn main(init: std.process.Init) !void {
     // Health: liveness at the server root (probe convention) and readiness
     // under the API prefix (checks the data store).
     const Ready = struct {
-        var user_store_ref: *user.persistence.UserStore = undefined;
+        var client_ref: *schema.Client = undefined;
     };
-    Ready.user_store_ref = &store;
+    Ready.client_ref = &store_env.client;
     try server.addRoute(.{
         .method = .GET,
         .path = "health/live",
@@ -585,13 +596,11 @@ pub fn main(init: std.process.Init) !void {
         .path = "api/v1/health/ready",
         .handler = struct {
             fn handle(ctx: *zmodu.http.Context) !void {
-                var probe = Ready.user_store_ref.listUsers(1, 1, null, null, null, false) catch {
+                // Cheap connectivity probe: no user-row allocation/scan.
+                Ready.client_ref.driver.ping() catch {
                     try ctx.sendErrorResponse(503, 503, "数据库不可用");
                     return;
                 };
-                // Rows are allocated by the store's allocator, not the per-request
-                // connection arena, so free with the allocator that produced them.
-                defer probe.free(Ready.user_store_ref.allocator);
                 try ctx.json(200, "{\"code\":0,\"msg\":\"ok\",\"data\":{\"status\":\"READY\"}}");
             }
         }.handle,

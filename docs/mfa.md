@@ -1,7 +1,7 @@
 # MFA 模块(多因素认证)
 
 > TOTP + 恢复码 + 租户级 MFA 策略 + 联合登录(IdP)。
-> 对应代码:`src/modules/mfa/`(model → persistence → service → api;社交登录见 `idp.zig` / `idp_api.zig`)。
+> 对应代码:`src/modules/mfa/`(model → persistence → service → api;社交登录见 `service_idp.zig` / `idp_api.zig`)。
 
 ## 1. 能力
 
@@ -35,7 +35,7 @@
 - 验证带时间窗口容差(±1 步),防时钟漂移;连续失败可叠加限速(复用登录限流设施)。
 ## 5. 联合登录 / 社交登录(IdP)
 
-后端同时提供 OAuth2/OIDC 身份提供方(IdP)联合登录,见 `idp.zig` / `idp_api.zig`。
+后端同时提供 OAuth2/OIDC 身份提供方(IdP)联合登录,见 `service_idp.zig` / `idp_api.zig`。
 
 | Method | Path | 访问 | 说明 |
 | --- | --- | --- | --- |

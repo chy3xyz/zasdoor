@@ -5,7 +5,7 @@ const zmodu = @import("zmodu");
 pub const info = zmodu.api.Module{
     .name = "orgstruct",
     .description = "Instance, Group/GroupMember and verified Domain layers",
-    .dependencies = &.{},
+    .dependencies = &.{ "user", "audit" },
     .is_internal = false,
 };
 

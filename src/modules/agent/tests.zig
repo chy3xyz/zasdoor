@@ -7,29 +7,29 @@ const std = @import("std");
 const zmodu = @import("zmodu");
 const db_mod = @import("../../db.zig");
 const schema = @import("../../schema.zig");
-const user = @import("../user/root.zig");
+const user = @import("../user/service.zig");
 const persist = @import("persistence.zig");
 const service = @import("service.zig");
 
-fn openDb(allocator: std.mem.Allocator) !db_mod.StoreEnv(schema.infos, .{ user.persistence.infos, persist.infos }) {
-    return db_mod.StoreEnv(schema.infos, .{ user.persistence.infos, persist.infos }).open(allocator, .sqlite, ":memory:");
+fn openDb(allocator: std.mem.Allocator) !db_mod.StoreEnv(schema.infos, .{ user.infos, persist.infos }) {
+    return db_mod.StoreEnv(schema.infos, .{ user.infos, persist.infos }).open(allocator, .sqlite, ":memory:");
 }
 
 const Fixture = struct {
-    env: db_mod.StoreEnv(schema.infos, .{ user.persistence.infos, persist.infos }),
+    env: db_mod.StoreEnv(schema.infos, .{ user.infos, persist.infos }),
     a_store: persist.AgentStore,
-    user_store: user.persistence.UserStore,
+    user_store: user.UserStore,
     sec: zmodu.security.AppSecurity,
-    user_svc: user.service.UserService,
+    user_svc: user.UserService,
     svc: service.AgentService,
 
     fn init(allocator: std.mem.Allocator) !Fixture {
         var env = try openDb(allocator);
         errdefer env.deinit();
         var a_store = persist.AgentStore.init(allocator, env.client);
-        var user_store = user.persistence.UserStore.init(allocator, env.client);
+        var user_store = user.UserStore.init(allocator, env.client);
         var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "enforce-test" });
-        var user_svc = user.service.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
+        var user_svc = user.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
         _ = try user_store.createUser("Owner", "owner@x.com", "hash", false, true, 1, 100);
         const svc = service.AgentService.init(allocator, std.testing.io, &a_store, &user_svc, &sec, "http://iam.local");
         return .{

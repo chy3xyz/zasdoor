@@ -32,5 +32,5 @@
 ## 5. 事件溯源(P1 同步落地)
 
 - User 服务的 \`register\` / \`updateContact\` 等写操作在写入后追加不可变事件到 Event Store(\`user.registered\` / \`user.contact.updated\`)。
-- \`users_activity\` 投影消费这些事件,生成独立的 JSON 数组查询模型(\`src/modules/eventstore/user_projection.zig\`),由定时任务推进 high-water mark。
+- \`users_activity\` 投影消费这些事件,生成独立的 JSON 数组查询模型(\`src/modules/eventstore/service_user_projection.zig\`),由定时任务推进 high-water mark。
 - 事件追加失败仅告警、不影响主写入(best-effort);投影与可变的 user 表解耦。

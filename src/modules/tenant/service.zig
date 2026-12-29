@@ -5,6 +5,8 @@ const zmodu = @import("zmodu");
 const persist = @import("persistence.zig");
 
 pub const TenantRow = persist.TenantRow;
+pub const TenantStore = persist.TenantStore;
+pub const infos = persist.infos;
 pub const TenantListResult = persist.TenantListResult;
 
 pub const TenantService = struct {
@@ -35,6 +37,10 @@ pub const TenantService = struct {
     /// Create the bootstrap tenant when none exists (idempotent). Returns
     /// the default tenant id — every user/row without an explicit tenant
     /// context lands here (single-tenant compatibility).
+    pub fn countAll(self: *TenantService) !i64 {
+        return self.store.countAll();
+    }
+
     pub fn ensureDefault(self: *TenantService) !i64 {
         var result = try self.store.list(1, 1);
         defer result.free(self.allocator);

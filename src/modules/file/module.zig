@@ -4,7 +4,7 @@ const zmodu = @import("zmodu");
 pub const info = zmodu.api.Module{
     .name = "file",
     .description = "file uploads with local-disk storage",
-    .dependencies = &.{},
+    .dependencies = &.{ "user", "audit" },
     .is_internal = false,
 };
 

@@ -5,7 +5,6 @@ const zent = @import("zent");
 const crud = zent.crud_helpers;
 const model = @import("model.zig");
 const schema = @import("../../schema.zig");
-const user_persist = @import("../user/persistence.zig");
 
 const graph = zent.codegen.graph.buildGraph(&.{
     model.TotpCredential,
@@ -29,12 +28,9 @@ pub const WebauthnCredentialInfo = infos[6];
 pub const WebauthnChallengeInfo = infos[7];
 /// The user table belongs to another module but shares the one typed
 /// client; federated provisioning reads/writes it through the same store.
-const UserTableInfo = user_persist.infos[0];
 /// Marker stored in `User.password` for accounts with no local password.
 /// It is not a valid PBKDF2 string, so `verifyPassword` always fails.
 /// Canonical definition lives in the user domain.
-pub const FEDERATED_PASSWORD_MARKER = user_persist.FEDERATED_PASSWORD_MARKER;
-
 pub const MfaStore = struct {
     allocator: std.mem.Allocator,
     client: Client,
@@ -398,40 +394,6 @@ pub const MfaStore = struct {
         defer d.deinit();
         _ = try d.Where(.{preds.expires_atLT(.{ .int = now })});
         _ = try d.Exec();
-    }
-
-    // ---- Federated user provisioning (shared user table) ----
-
-    /// Lookup by the already-normalized email used at signup.
-    /// Find a local user by email, scoped to the tenant so a federated login
-    /// can never be linked across tenant boundaries.
-    pub fn findUserIdByEmail(self: *MfaStore, email: []const u8, tenant_id: i64) !?i64 {
-        const preds = self.client.user.predicates;
-        const e_q = preds.emailEQ(.{ .string = email });
-        const t_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        const and_q = zent.sql.And(&e_q, &t_q);
-        var e = (try crud.first(self.client.user, .{and_q})) orelse return null;
-        defer zent.codegen.deinitEntity(user_persist.infos, UserTableInfo, &e, self.allocator);
-        return e.id;
-    }
-
-    /// Create a locally password-less account for a federated identity. The
-    /// `verified` flag mirrors the provider's `email_verified` assertion.
-    pub fn createFederatedUser(self: *MfaStore, name: []const u8, email: []const u8, tenant_id: i64, verified: bool, now: i64) !i64 {
-        var b = try self.client.user.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("email", email);
-        _ = try b.setFieldValue("password", FEDERATED_PASSWORD_MARKER);
-        _ = try b.setFieldValue("verified", verified);
-        _ = try b.setFieldValue("admin", false);
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("token_version", 0);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(user_persist.infos, UserTableInfo, &row, self.allocator);
-        return row.id;
     }
 
     // ---- MFA policy ----

@@ -5,9 +5,9 @@ const std = @import("std");
 const zmodu = @import("zmodu");
 const db_mod = @import("../../db.zig");
 const schema = @import("../../schema.zig");
-const tenant = @import("../tenant/root.zig");
-const user = @import("../user/root.zig");
-const iam = @import("../iam/root.zig");
+const tenant = @import("../tenant/service.zig");
+const user = @import("../user/service.zig");
+const iam = @import("../iam/service.zig");
 const keys = @import("keys.zig");
 const jwt = @import("jwt.zig");
 const service = @import("service.zig");
@@ -204,14 +204,14 @@ test "oauth consent: scope coverage is exact-token based" {
 // ── Consent flow (in-memory store) ────────────────────────────────────────
 
 fn openMemory(allocator: std.mem.Allocator) !db_mod.StoreEnv(schema.infos, .{
-    tenant.persistence.infos,
-    user.persistence.infos,
-    iam.persistence.infos,
+    tenant.infos,
+    user.infos,
+    iam.infos,
 }) {
     return db_mod.StoreEnv(schema.infos, .{
-        tenant.persistence.infos,
-        user.persistence.infos,
-        iam.persistence.infos,
+        tenant.infos,
+        user.infos,
+        iam.infos,
     }).open(allocator, .sqlite, ":memory:");
 }
 
@@ -219,11 +219,11 @@ test "oauth consent: authorize requires consent, then issues after grant" {
     const allocator = std.testing.allocator;
     var env = try openMemory(allocator);
     defer env.deinit();
-    var iam_store = iam.persistence.IamStore.init(allocator, env.client);
-    var user_store = user.persistence.UserStore.init(allocator, env.client);
+    var iam_store = iam.IamStore.init(allocator, env.client);
+    var user_store = user.UserStore.init(allocator, env.client);
     var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "consent-secret" });
-    var iam_svc = iam.service.IamService.init(allocator, std.testing.io, &iam_store, &sec);
-    var user_svc = user.service.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
+    var iam_svc = iam.IamService.init(allocator, std.testing.io, &iam_store, &sec);
+    var user_svc = user.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
     const uid = try user_store.createUser("Carol", "carol@example.com", "hash", false, true, 1, 100);
 
     const pid = try iam_svc.createProject(1, 0, "P", "");

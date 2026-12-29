@@ -8,31 +8,31 @@ const zmodu = @import("zmodu");
 const zent = @import("zent");
 const db_mod = @import("../../db.zig");
 const schema = @import("../../schema.zig");
-const user = @import("../user/root.zig");
+const user = @import("../user/service.zig");
 const scim = @import("root.zig");
 
 const Env = db_mod.StoreEnv(schema.infos, .{
-    user.persistence.infos,
+    user.infos,
     scim.persistence.infos,
 });
 
 fn openMemory(allocator: std.mem.Allocator) !Env {
     return db_mod.StoreEnv(schema.infos, .{
-        user.persistence.infos,
+        user.infos,
         scim.persistence.infos,
     }).open(allocator, .sqlite, ":memory:");
 }
 
 fn makeService(allocator: std.mem.Allocator, env: *Env) !struct {
     svc: scim.service.ScimService,
-    store: user.persistence.UserStore,
+    store: user.UserStore,
     scim_store: scim.persistence.ScimStore,
     sec: zmodu.security.AppSecurity,
 } {
-    var store = user.persistence.UserStore.init(allocator, env.client);
+    var store = user.UserStore.init(allocator, env.client);
     var scim_store = scim.persistence.ScimStore.init(allocator, env.client);
     var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "scim-test-secret" });
-    var users = user.service.UserService.init(&store, &sec, std.testing.io, 3600, 3600);
+    var users = user.UserService.init(&store, &sec, std.testing.io, 3600, 3600);
     const svc = scim.service.ScimService.init(allocator, std.testing.io, &scim_store, &users, 1);
     // Return by value with pointers into our own locals: callers must keep the
     // returned struct on the stack for the duration of the test (same pattern

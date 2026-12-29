@@ -9,7 +9,6 @@
 const std = @import("std");
 const zmodu = @import("zmodu");
 const persist = @import("persistence.zig");
-const user_persist = @import("../user/persistence.zig");
 const user_svc_mod = @import("../user/service.zig");
 const iam_svc_mod = @import("../iam/service.zig");
 const model = @import("model.zig");
@@ -223,13 +222,13 @@ pub const ScimService = struct {
         const norm = self.normalizeEmail(input.user_name) catch return error.Unexpected;
         defer self.allocator.free(norm);
 
-        if (self.users.store.getUserByEmail(norm) catch return error.Unexpected) |existing| {
+        if (self.users.getUserByEmail(self.allocator, norm) catch return error.Unexpected) |existing| {
             existing.free(self.users.store.allocator);
             return error.EmailTaken;
         }
         // Provisioned users use the federated marker: no usable local
         // password, so password reset cannot mint one for them.
-        const id = self.users.store.createUser(input.display_name, norm, user_persist.FEDERATED_PASSWORD_MARKER, false, false, tenant_id, zmodu.time.wallClockSeconds(self.io)) catch return error.Unexpected;
+        const id = self.users.createFederatedUser(input.display_name, norm, tenant_id, false, zmodu.time.wallClockSeconds(self.io)) catch return error.Unexpected;
         if (!input.active) self.deactivate(id) catch return error.Unexpected;
         return id;
     }
@@ -245,7 +244,7 @@ pub const ScimService = struct {
 
     fn deactivate(self: *ScimService, id: i64) !void {
         const now = zmodu.time.wallClockSeconds(self.io);
-        try self.users.store.bumpTokenVersion(id, now);
+        try self.users.bumpTokenVersion(id, now);
         if (self.iam) |iam| iam.revokeSessionsForUser(id) catch |err| {
             std.log.warn("[scim] session revoke failed for user {d}: {s}", .{ id, @errorName(err) });
         };

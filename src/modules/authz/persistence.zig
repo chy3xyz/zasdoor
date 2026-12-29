@@ -299,27 +299,42 @@ pub const AuthzStore = struct {
 
     /// Most recent decisions first, capped at the given limit.
     pub fn listDecisions(self: *AuthzStore, limit: usize) ![]DecisionRow {
-        const rows = try crud.all(self.client.authz_decision, .{});
-        defer zent.crud_helpers.deinitRows(infos, DecisionInfo, rows, self.allocator);
-        return self.collectDecisions(rows, limit);
+        var q = self.client.authz_decision.Query();
+        defer q.deinit();
+        _ = try q.OrderBy(&[_]zent.sql.Order{zent.sql.OrderDesc("id")});
+        _ = q.Limit(limit);
+        var rows = try q.All();
+        defer {
+            for (rows.items) |*e| zent.codegen.deinitEntity(infos, DecisionInfo, e, self.allocator);
+            rows.deinit();
+        }
+        return self.collectDecisions(rows.items);
     }
 
     /// Most recent decisions for a specific tenant, capped at the given limit.
     pub fn listDecisionsForTenant(self: *AuthzStore, tenant_id: i64, limit: usize) ![]DecisionRow {
         const preds = self.client.authz_decision.predicates;
-        const rows = try crud.all(self.client.authz_decision, .{preds.tenant_idEQ(.{ .int = tenant_id })});
-        defer zent.crud_helpers.deinitRows(infos, DecisionInfo, rows, self.allocator);
-        return self.collectDecisions(rows, limit);
+        var q = self.client.authz_decision.Query();
+        defer q.deinit();
+        _ = try q.Where(.{preds.tenant_idEQ(.{ .int = tenant_id })});
+        _ = try q.OrderBy(&[_]zent.sql.Order{zent.sql.OrderDesc("id")});
+        _ = q.Limit(limit);
+        var rows = try q.All();
+        defer {
+            for (rows.items) |*e| zent.codegen.deinitEntity(infos, DecisionInfo, e, self.allocator);
+            rows.deinit();
+        }
+        return self.collectDecisions(rows.items);
     }
 
-    fn collectDecisions(self: *AuthzStore, rows: anytype, limit: usize) ![]DecisionRow {
-        var out = try self.allocator.alloc(DecisionRow, rows.items.len);
+    fn collectDecisions(self: *AuthzStore, rows: anytype) ![]DecisionRow {
+        var out = try self.allocator.alloc(DecisionRow, rows.len);
         var i: usize = 0;
         errdefer {
             for (out[0..i]) |d| d.free(self.allocator);
             self.allocator.free(out);
         }
-        for (rows.items) |e| {
+        for (rows) |e| {
             out[i] = .{
                 .id = e.id,
                 .tenant_id = e.tenant_id,
@@ -333,17 +348,7 @@ pub const AuthzStore = struct {
             };
             i += 1;
         }
-        std.mem.sort(DecisionRow, out, {}, struct {
-            fn lt(_: void, a: DecisionRow, b: DecisionRow) bool {
-                return a.id > b.id;
-            }
-        }.lt);
-        if (out.len <= limit) return out;
-        const truncated = try self.allocator.alloc(DecisionRow, limit);
-        @memcpy(truncated, out[0..limit]);
-        for (out[limit..]) |d| d.free(self.allocator);
-        self.allocator.free(out);
-        return truncated;
+        return out;
     }
 
     pub fn purgeDecisionsBefore(self: *AuthzStore, cutoff: i64) !usize {

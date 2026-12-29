@@ -40,4 +40,8 @@ pub const NotificationService = struct {
     pub fn delete(self: *NotificationService, id: i64, user_id: i64) !bool {
         return self.store.delete(id, user_id);
     }
+
+    pub fn countAll(self: *NotificationService) !i64 {
+        return self.store.countAll();
+    }
 };

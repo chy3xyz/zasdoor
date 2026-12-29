@@ -8,7 +8,7 @@ const authorize_mw = @import("../../middleware/authorize.zig");
 const user_svc = @import("../user/service.zig");
 const audit_svc = @import("../audit/service.zig");
 const service = @import("service.zig");
-const oauth_jwt = @import("../oauth/jwt.zig");
+const oauth_service = @import("../oauth/service.zig");
 
 pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
     return struct {
@@ -306,7 +306,7 @@ pub fn AgentApi(comptime Service: type, comptime UserService: type) type {
                 return;
             };
             defer ctx.allocator.free(req.token);
-            const payload = oauth_jwt.verify(ctx.allocator, self.users.sec.module.jwt_secret, req.token) catch {
+            const payload = oauth_service.verifyJwt(ctx.allocator, self.users.sec.module.jwt_secret, req.token) catch {
                 try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = .{ .valid = false, .reason = "签名无效" } });
                 return;
             };

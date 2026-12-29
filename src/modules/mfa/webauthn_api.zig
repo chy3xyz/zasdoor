@@ -7,7 +7,7 @@ const std = @import("std");
 const zmodu = @import("zmodu");
 const http = zmodu.http;
 const mw = @import("../../middleware/auth.zig");
-const service = @import("webauthn.zig");
+const service = @import("service_webauthn.zig");
 
 pub fn WebauthnApi(comptime Service: type, comptime UserService: type) type {
     return struct {

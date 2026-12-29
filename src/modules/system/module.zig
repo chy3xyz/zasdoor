@@ -4,7 +4,7 @@ const zmodu = @import("zmodu");
 pub const info = zmodu.api.Module{
     .name = "system",
     .description = "runtime introspection: uptime, db, mail, cache, tasks",
-    .dependencies = &.{},
+    .dependencies = &.{ "user", "task", "file", "notify", "tenant" },
     .is_internal = true,
 };
 

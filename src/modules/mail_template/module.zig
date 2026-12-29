@@ -4,8 +4,8 @@ const zmodu = @import("zmodu");
 pub const info = zmodu.api.Module{
     .name = "mail_template",
     .description = "configurable email templates (verify-email, reset-password)",
-    .dependencies = &.{},
-    .is_internal = true,
+    .dependencies = &.{"user"},
+    .is_internal = false,
 };
 
 pub fn init() !void {}

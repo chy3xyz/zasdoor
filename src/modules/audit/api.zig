@@ -163,5 +163,3 @@ pub fn AuditApi(comptime AuditServiceT: type, comptime UserService: type) type {
         }
     };
 }
-
-pub const DefaultAuditApi = AuditApi(service.AuditService, @import("../user/service.zig").UserService);

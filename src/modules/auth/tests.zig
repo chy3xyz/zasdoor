@@ -4,13 +4,13 @@ const std = @import("std");
 const zmodu = @import("zmodu");
 const db_mod = @import("../../db.zig");
 const schema = @import("../../schema.zig");
-const user = @import("../user/root.zig");
+const user = @import("../user/service.zig");
 
-const service = user.service;
+const service = user;
 
 /// In-memory SQLite store with just the user schema group migrated.
-fn openUserDb(allocator: std.mem.Allocator) !db_mod.StoreEnv(schema.infos, .{user.persistence.infos}) {
-    return db_mod.StoreEnv(schema.infos, .{user.persistence.infos}).open(allocator, .sqlite, ":memory:");
+fn openUserDb(allocator: std.mem.Allocator) !db_mod.StoreEnv(schema.infos, .{user.infos}) {
+    return db_mod.StoreEnv(schema.infos, .{user.infos}).open(allocator, .sqlite, ":memory:");
 }
 
 test "password policy: short, long, common, identity and good passwords" {
@@ -43,7 +43,7 @@ test "password policy enforced on register, change and reset" {
     const allocator = std.testing.allocator;
     var env = try openUserDb(allocator);
     defer env.deinit();
-    var store = user.persistence.UserStore.init(allocator, env.client);
+    var store = user.UserStore.init(allocator, env.client);
     var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "test-secret" });
     var svc = service.UserService.init(&store, &sec, std.testing.io, 3600, 86400);
 
@@ -103,7 +103,7 @@ test "login lockout: failed attempts lock, correct password waits for cooldown" 
     const allocator = std.testing.allocator;
     var env = try openUserDb(allocator);
     defer env.deinit();
-    var store = user.persistence.UserStore.init(allocator, env.client);
+    var store = user.UserStore.init(allocator, env.client);
     var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "test-secret" });
     var svc = service.UserService.init(&store, &sec, std.testing.io, 3600, 86400);
 

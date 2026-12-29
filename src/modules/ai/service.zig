@@ -11,10 +11,10 @@ const persist = @import("persistence.zig");
 
 const ai = zmodu.ai;
 const url_guard = @import("../../http/url_guard.zig");
-const user_persist = @import("../user/persistence.zig");
-const task_persist = @import("../task/persistence.zig");
-const audit_persist = @import("../audit/persistence.zig");
-const tenant_persist = @import("../tenant/persistence.zig");
+const user_svc_mod = @import("../user/service.zig");
+const task_svc_mod = @import("../task/service.zig");
+const audit_svc_mod = @import("../audit/service.zig");
+const tenant_svc_mod = @import("../tenant/service.zig");
 const notify_svc_mod = @import("../notify/service.zig");
 
 pub const ProviderRow = persist.ProviderRow;
@@ -40,12 +40,14 @@ pub const AiConfig = struct {
     tool_timeout_ms: u64 = 10_000,
 };
 
-/// Business-store references injected into skill handlers via `SkillContext.userdata`.
+/// Business-service references injected into skill handlers via
+/// `SkillContext.userdata`. Other modules are reached only through their
+/// public service surface (never their private persistence layer).
 pub const SkillsRefs = struct {
-    user_store: *user_persist.UserStore,
-    task_store: *task_persist.TaskStore,
-    audit_store: *audit_persist.AuditStore,
-    tenant_store: *tenant_persist.TenantStore,
+    user_svc: *user_svc_mod.UserService,
+    task_svc: *task_svc_mod.TaskService,
+    audit_svc: *audit_svc_mod.AuditService,
+    tenant_svc: *tenant_svc_mod.TenantService,
     ai_store: *persist.AiStore,
     notify_svc: *notify_svc_mod.NotificationService,
 };
@@ -347,7 +349,7 @@ pub const AiService = struct {
         try ctx.checkDeadline();
         const refs = try refsOf(ctx);
         const kw = objString(args, "keyword") orelse return error.InvalidArgs;
-        var result = try refs.user_store.listUsers(1, 20, kw, null, null, false);
+        var result = try refs.user_svc.listUsers(1, 20, kw, null, null, false);
         defer result.free(ctx.allocator);
 
         var arr = std.json.Array.init(ctx.allocator);
@@ -369,7 +371,7 @@ pub const AiService = struct {
     fn skillTaskStats(ctx: *ai.SkillContext, _: std.json.Value) anyerror!std.json.Value {
         try ctx.checkDeadline();
         const refs = try refsOf(ctx);
-        const c = try refs.task_store.countByStatus();
+        const c = try refs.task_svc.counts();
         var obj = std.json.ObjectMap{};
         try obj.put(ctx.allocator, try ctx.allocator.dupe(u8, "pending"), .{ .integer = c.pending });
         try obj.put(ctx.allocator, try ctx.allocator.dupe(u8, "claimed"), .{ .integer = c.claimed });
@@ -388,7 +390,7 @@ pub const AiService = struct {
         if (objInt(args, "limit")) |n| {
             if (n > 0) limit = @intCast(@min(n, 50));
         }
-        var result = try refs.audit_store.list(1, limit, .{ .action = action, .keyword = keyword });
+        var result = try refs.audit_svc.list(1, limit, .{ .action = action, .keyword = keyword });
         defer result.free(ctx.allocator);
 
         var arr = std.json.Array.init(ctx.allocator);
@@ -409,7 +411,7 @@ pub const AiService = struct {
     fn skillTenantList(ctx: *ai.SkillContext, _: std.json.Value) anyerror!std.json.Value {
         try ctx.checkDeadline();
         const refs = try refsOf(ctx);
-        var result = try refs.tenant_store.list(1, 100);
+        var result = try refs.tenant_svc.list(1, 100);
         defer result.free(ctx.allocator);
 
         var arr = std.json.Array.init(ctx.allocator);
@@ -478,7 +480,7 @@ pub const AiService = struct {
         defer self.bulkhead.release();
 
         var permissions: []const []const u8 = &.{};
-        if (try self.refs.user_store.getUserById(user_id)) |row| {
+        if (try self.refs.user_svc.getUserById(user_id)) |row| {
             defer row.free(allocator);
             if (row.admin) permissions = &.{PERM_ADMIN};
         }
@@ -667,10 +669,9 @@ pub const AiService = struct {
         if (affected == 0) return false; // 并发下已被他人处理
 
         // 审批处置写入平台审计日志(合规)。
-        const now_s = zmodu.time.wallClockSeconds(self.io);
         var detail_buf: [160]u8 = undefined;
         const detail = try std.fmt.bufPrint(&detail_buf, "AI 审批 {s}: {s} #{d}", .{ if (do_approve) "批准" else "拒绝", row.skill_name, id });
-        _ = self.refs.audit_store.create(approved_by, "", "ai.approval", "ai_approval", id, detail, "", true, 0, now_s) catch {};
+        self.refs.audit_svc.log(approved_by, "", "ai.approval", "ai_approval", id, detail, "", true, 0);
 
         if (do_approve and std.mem.eql(u8, row.skill_name, "zasdoor.notify.send")) {
             const parsed = try std.json.parseFromSlice(std.json.Value, allocator, row.args, .{});
@@ -682,7 +683,7 @@ pub const AiService = struct {
             const kind = objString(parsed.value, "kind") orelse "info";
             _ = o;
             // 目标用户必须存在,避免 uid=0 幽灵通知。
-            const target = (try self.refs.user_store.getUserById(uid)) orelse return error.UserNotFound;
+            const target = (try self.refs.user_svc.getUserById(uid)) orelse return error.UserNotFound;
             defer target.free(allocator);
             _ = try self.refs.notify_svc.notify(uid, title, body, kind);
         }

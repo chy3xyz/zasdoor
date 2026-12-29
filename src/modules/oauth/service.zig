@@ -24,6 +24,16 @@ pub const OAuthError = error{
     ExpiredToken,
 };
 
+/// Public HS256 JWT helpers (thin wrappers over the module's private jwt.zig)
+/// for other modules that mint or verify platform-scoped JWT payloads.
+pub fn signJwt(allocator: std.mem.Allocator, secret: []const u8, payload_json: []const u8) ![]const u8 {
+    return jwt.sign(allocator, secret, payload_json);
+}
+
+pub fn verifyJwt(allocator: std.mem.Allocator, secret: []const u8, token: []const u8) ![]const u8 {
+    return jwt.verify(allocator, secret, token);
+}
+
 pub const OAuthService = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -1069,8 +1079,8 @@ test "oauth: JSON string escaping prevents claim injection" {
 
 test "oauth: consent token is bound to user/client/scope and expires" {
     const a = std.testing.allocator;
-    var iam_store = @import("../iam/persistence.zig").IamStore.init(a, undefined);
-    var user_store = @import("../user/persistence.zig").UserStore.init(a, undefined);
+    var iam_store = iam.IamStore.init(a, undefined);
+    var user_store = user_svc.UserStore.init(a, undefined);
     var sec = zmodu.security.AppSecurity.init(a, std.testing.io, .{ .jwt_secret = "consent-test-secret" });
     var users = user_svc.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
     var iam_svc = iam.IamService.init(a, std.testing.io, &iam_store, &sec);

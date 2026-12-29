@@ -238,7 +238,10 @@ pub const AuthzService = struct {
 
         const result = info.?;
         if (self.store) |store| {
-            const should_record = context.record_unknown or result.decision != .unknown or result.source != .none;
+            // Hot-path middleware sets record_unknown=false: only explicit
+            // policy decisions are persisted. Role-fallback allows on ordinary
+            // requests would otherwise write a decision row per request.
+            const should_record = context.record_unknown or result.source == .policy;
             if (should_record) {
                 store.recordDecision(
                     context.tenant_id orelse 1,
