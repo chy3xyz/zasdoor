@@ -79,7 +79,23 @@ pub const FileService = struct {
             std.Io.Dir.cwd().deleteFile(self.io, path) catch {};
             return err;
         };
-        return (self.store.getById(id) catch return error.Unexpected) orelse return error.Unexpected;
+        const name_copy = try self.allocator.dupe(u8, filename);
+        errdefer self.allocator.free(name_copy);
+        const key_copy = try self.allocator.dupe(u8, key);
+        errdefer self.allocator.free(key_copy);
+        const mime_copy = try self.allocator.dupe(u8, mime);
+        errdefer self.allocator.free(mime_copy);
+        return .{
+            .id = id,
+            .name = name_copy,
+            .storage_key = key_copy,
+            .mime = mime_copy,
+            .size_bytes = @intCast(data.len),
+            .uploader_id = uploader_id,
+            .tenant_id = tenant_id,
+            .created_at = now,
+            .updated_at = now,
+        };
     }
 
     /// Read file bytes back from disk.

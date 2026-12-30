@@ -524,7 +524,8 @@ pub const UserService = struct {
             self.lockoutRecord(norm_email, now);
             return null;
         };
-        defer row.free(self.store.allocator);
+        var row_handed_off = false;
+        defer if (!row_handed_off) row.free(self.store.allocator);
 
         const hash_opt = self.store.getPasswordHashById(row.id) catch {
             self.lockoutRecord(norm_email, now);
@@ -554,12 +555,19 @@ pub const UserService = struct {
             return null;
         }
         self.lockoutClear(norm_email);
-        return self.issueSession(allocator, row.email, row.admin, row.tenant_id) catch return error.InvalidCredentials;
+        row_handed_off = true;
+        return self.issueSessionRow(allocator, row, row.admin, row.tenant_id) catch return error.InvalidCredentials;
     }
 
-    fn issueSession(self: *UserService, allocator: std.mem.Allocator, email: []const u8, admin: bool, tenant_id: i64) !Session {
+    pub fn issueSession(self: *UserService, allocator: std.mem.Allocator, email: []const u8, admin: bool, tenant_id: i64) !Session {
         const row_opt = try self.store.getUserByEmail(email);
         const row = row_opt orelse return error.InvalidCredentials;
+        return self.issueSessionRow(allocator, row, admin, tenant_id);
+    }
+
+    /// Takes ownership of `row` (allocated with the store allocator): frees it
+    /// on error and transfers it into the returned `Session` on success.
+    fn issueSessionRow(self: *UserService, allocator: std.mem.Allocator, row: UserRow, admin: bool, tenant_id: i64) !Session {
         errdefer row.free(self.store.allocator);
 
         const id_str = try std.fmt.allocPrint(allocator, "{d}", .{row.id});
@@ -648,8 +656,7 @@ pub const UserService = struct {
     pub fn issueSessionForUser(self: *UserService, allocator: std.mem.Allocator, id: i64) !Session {
         const row_opt = try self.store.getUserById(id);
         const row = row_opt orelse return error.InvalidCredentials;
-        defer row.free(self.store.allocator);
-        return self.issueSession(allocator, row.email, row.admin, row.tenant_id);
+        return self.issueSessionRow(allocator, row, row.admin, row.tenant_id);
     }
 
     pub fn getUserById(self: *UserService, id: i64) !?UserRow {
@@ -674,7 +681,13 @@ pub const UserService = struct {
     /// Create a password-less account for a federated identity. `verified`
     /// mirrors the provider's email verification assertion.
     pub fn createFederatedUser(self: *UserService, name: []const u8, email: []const u8, tenant_id: i64, verified: bool, now: i64) !i64 {
-        return self.store.createUser(name, email, persist.FEDERATED_PASSWORD_MARKER, verified, false, tenant_id, now);
+        return self.createFederatedUserWithTokenVersion(name, email, tenant_id, verified, 0, now);
+    }
+
+    /// Federated account insert with explicit initial `token_version` (used by
+    /// SCIM to persist an initially inactive account atomically in one INSERT).
+    pub fn createFederatedUserWithTokenVersion(self: *UserService, name: []const u8, email: []const u8, tenant_id: i64, verified: bool, token_version: i64, now: i64) !i64 {
+        return self.store.createUserWithTokenVersion(name, email, persist.FEDERATED_PASSWORD_MARKER, verified, false, tenant_id, token_version, now);
     }
 
     /// Invalidate every existing JWT for a user by bumping token_version.
@@ -726,6 +739,25 @@ pub const UserService = struct {
     pub fn setAdmin(self: *UserService, id: i64, admin: bool) !void {
         const now = zmodu.time.wallClockSeconds(self.io);
         try self.store.setAdmin(id, admin, now);
+    }
+
+    /// Admin update of profile, verified and admin fields in a single write.
+    pub fn updateAdminUser(self: *UserService, id: i64, name: ?[]const u8, email: ?[]const u8, verified: ?bool, admin: ?bool) !void {
+        var norm_email: ?[]const u8 = null;
+        defer if (norm_email) |e| self.store.allocator.free(e);
+        if (name) |n| {
+            if (std.mem.trim(u8, n, " \t").len == 0) return error.InvalidName;
+        }
+        if (email) |e| {
+            const norm = normalizeEmail(self.store.allocator, e) catch return error.InvalidEmail;
+            if (!validateEmail(norm)) {
+                self.store.allocator.free(norm);
+                return error.InvalidEmail;
+            }
+            norm_email = norm;
+        }
+        const now = zmodu.time.wallClockSeconds(self.io);
+        try self.store.updateAdminUser(id, name, norm_email, verified, admin, now);
     }
 
     /// Single write path for passwords (change, reset and the admin CLI
@@ -781,7 +813,7 @@ pub const UserService = struct {
     /// Validate a raw reset token against the user's stored (hashed) token
     /// and its age. Returns the user id on success.
     pub fn validatePasswordResetToken(self: *UserService, user_id: i64, raw_token: []const u8) ResetTokenError!void {
-        const tok_opt = self.store.getLatestPasswordToken(user_id) catch return error.InvalidToken;
+        const tok_opt = self.store.getLatestPasswordToken(user_id) catch return error.Unexpected;
         const tok = tok_opt orelse return error.InvalidToken;
         defer tok.free(self.store.allocator);
 
@@ -863,7 +895,7 @@ pub const UserService = struct {
 
     /// Validate a raw verification token and mark the user verified.
     pub fn verifyEmail(self: *UserService, user_id: i64, raw_token: []const u8) VerificationError!void {
-        const tok_opt = self.store.getLatestEmailVerification(user_id) catch return error.InvalidToken;
+        const tok_opt = self.store.getLatestEmailVerification(user_id) catch return error.Unexpected;
         const tok = tok_opt orelse return error.InvalidToken;
         defer tok.free(self.store.allocator);
 
@@ -883,21 +915,17 @@ pub const UserService = struct {
         };
         if (!token_ok) return error.InvalidToken;
 
-        self.setVerified(user_id, true) catch return error.InvalidToken;
-        // Best-effort: the user is already verified; a leftover consumed row is
-        // swept by tokens.cleanup once it ages out.
-        self.store.deleteEmailVerificationsForUser(user_id) catch |err| {
-            std.log.warn("[user] consumed verification cleanup failed (user {d}): {s}", .{ user_id, @errorName(err) });
-        };
+        const consumed = self.store.verifyEmailAndConsume(user_id, tok.id, now) catch return error.Unexpected;
+        if (!consumed) return error.InvalidToken;
     }
 
     /// Self-service password change: verify the current password, then apply
     /// the shared PasswordPolicy to the new one.
     pub fn changePassword(self: *UserService, id: i64, old_password: []const u8, new_password: []const u8) ChangePasswordError!void {
         if (new_password.len < 8) return error.InvalidPassword;
-        const hash_opt = self.store.getPasswordHashById(id) catch return error.InvalidCredentials;
+        const hash_opt = self.store.getPasswordHashById(id) catch return error.Unexpected;
         const hash = hash_opt orelse return error.InvalidCredentials;
-        defer self.sec.module.allocator.free(hash);
+        defer self.store.allocator.free(hash);
         const password_ok = self.verifyUserPassword(old_password, hash) catch |err| switch (err) {
             error.MalformedStoredHash => {
                 std.log.err("[user] unusable stored password hash for user id {d}", .{id});
@@ -907,17 +935,18 @@ pub const UserService = struct {
             error.Unexpected => return error.Unexpected,
         };
         if (!password_ok) return error.InvalidCredentials;
-        self.setPassword(id, new_password) catch |err| switch (err) {
-            error.InvalidPassword => return error.InvalidPassword,
-            error.PasswordTooShort => return error.PasswordTooShort,
-            error.PasswordTooLong => return error.PasswordTooLong,
-            error.PasswordTooCommon => return error.PasswordTooCommon,
-            error.PasswordContainsIdentity => return error.PasswordContainsIdentity,
-            error.UserNotFound, error.Unexpected => return error.InvalidPassword,
-        };
+
+        const row_opt = self.store.getUserById(id) catch return error.Unexpected;
+        const row = row_opt orelse return error.InvalidPassword;
+        defer row.free(self.store.allocator);
+        try self.policy.validate(new_password, row.email, row.name);
+
+        const new_hash = self.sec.module.hashPassword(new_password) catch return error.Unexpected;
+        defer self.sec.module.allocator.free(new_hash);
         const now_s = zmodu.time.wallClockSeconds(self.io);
-        // 改密后必须 bump 凭证版本使旧 JWT 失效;失败不能静默吞掉。
-        self.store.bumpTokenVersion(id, now_s) catch return error.TokenInvalidationFailed;
+        // 密码哈希与 token_version 同事务提交:旧 JWT 随改密原子失效;失败不能静默吞掉。
+        const updated = self.store.setPasswordAndBumpVersion(id, new_hash, now_s) catch return error.TokenInvalidationFailed;
+        if (!updated) return error.TokenInvalidationFailed;
     }
 };
 

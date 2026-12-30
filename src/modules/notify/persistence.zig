@@ -38,6 +38,17 @@ pub const NotificationListResult = struct {
     }
 };
 
+pub const NotificationCursorPage = struct {
+    items: []NotificationRow,
+    next_cursor: ?i64,
+    has_more: bool,
+
+    pub fn free(self: *NotificationCursorPage, allocator: std.mem.Allocator) void {
+        for (self.items) |r| r.free(allocator);
+        allocator.free(self.items);
+    }
+};
+
 pub const NotificationStore = struct {
     allocator: std.mem.Allocator,
     client: Client,
@@ -106,6 +117,41 @@ pub const NotificationStore = struct {
             n += 1;
         }
         return .{ .items = out, .total = result.total };
+    }
+
+    pub fn listForUserCursor(self: *NotificationStore, user_id: i64, after: ?i64, page_size: usize, unread_only: bool) !NotificationCursorPage {
+        const preds = self.client.notification.predicates;
+        var preds_buf: [2]zent.sql.Predicate = undefined;
+        var n_preds: usize = 0;
+        preds_buf[n_preds] = preds.user_idEQ(.{ .int = user_id });
+        n_preds += 1;
+        if (unread_only) {
+            preds_buf[n_preds] = preds.readEQ(.{ .bool = false });
+            n_preds += 1;
+        }
+
+        var page_result = try crud.cursorPage(self.client.notification, preds_buf[0..n_preds], .{
+            .cursor_col = "id",
+            .after = after,
+            .desc = true,
+        }, page_size);
+        defer page_result.deinit(infos, NotificationInfo, self.allocator);
+
+        var out = try self.allocator.alloc(NotificationRow, page_result.items.items.len);
+        var n: usize = 0;
+        errdefer {
+            for (out[0..n]) |r| r.free(self.allocator);
+            self.allocator.free(out);
+        }
+        for (page_result.items.items) |e| {
+            out[n] = try self.dup(e);
+            n += 1;
+        }
+        return .{
+            .items = out,
+            .next_cursor = page_result.next_cursor,
+            .has_more = page_result.has_more,
+        };
     }
 
     pub fn unreadCount(self: *NotificationStore, user_id: i64) !i64 {

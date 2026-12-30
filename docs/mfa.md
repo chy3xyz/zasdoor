@@ -18,7 +18,7 @@
 | POST | `/api/v1/mfa/totp/verify` | 提交 6 位码完成注册/校验 |
 | POST | `/api/v1/mfa/verify` | 通用第二因子验证(登录流程第二步) |
 | GET | `/api/v1/mfa/recovery` | 列出未使用的恢复码 |
-| POST | `/api/v1/mfa/recovery` | 生成新恢复码(需二次确认) |
+| POST | `/api/v1/mfa/recovery` | 生成新恢复码(需二次确认;同事务作废所有旧的未使用恢复码) |
 | GET | `/api/v1/mfa/policy` | 读取租户 MFA 策略 |
 | PUT | `/api/v1/mfa/policy` | 设置租户 MFA 策略(`enforce`) |
 

@@ -279,20 +279,23 @@ pub const IamService = struct {
             try self.store.listRoleIdsForUserForTenant(user_id, project_id, tid)
         else
             try self.store.listRoleIdsForUser(user_id, project_id);
-        defer self.allocator.free(ids);
+        defer self.store.allocator.free(ids);
+        const roles = try self.store.listRolesByIds(ids, tenant_id);
+        defer {
+            for (roles) |r| r.free(self.store.allocator);
+            self.store.allocator.free(roles);
+        }
         var out = std.ArrayList([]const u8).empty;
         errdefer {
             for (out.items) |k| self.allocator.free(k);
             out.deinit(self.allocator);
         }
         for (ids) |id| {
-            const role_opt = if (tenant_id) |tid|
-                try self.store.getRoleForTenant(id, tid)
-            else
-                try self.store.getRole(id);
-            if (role_opt) |r| {
-                try out.append(self.allocator, try self.allocator.dupe(u8, r.key));
-                r.free(self.allocator);
+            for (roles) |r| {
+                if (r.id == id) {
+                    try out.append(self.allocator, try self.allocator.dupe(u8, r.key));
+                    break;
+                }
             }
         }
         return try out.toOwnedSlice(self.allocator);

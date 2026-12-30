@@ -43,6 +43,7 @@ pub fn NotificationApi(comptime Service: type, comptime UserService: type) type 
             g = try g.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
             g = try g.use(authorize_mw.enforce());
             try g.get("/notifications/unread-count", unreadCount, @ptrCast(@alignCast(self)));
+            try g.get("/notifications/cursor", listCursor, @ptrCast(@alignCast(self)));
             try g.get("/notifications", list, @ptrCast(@alignCast(self)));
             try g.post("/notifications/read-all", markAllRead, @ptrCast(@alignCast(self)));
             try g.post("/notifications/{id}/read", markRead, @ptrCast(@alignCast(self)));
@@ -71,6 +72,32 @@ pub fn NotificationApi(comptime Service: type, comptime UserService: type) type 
 
             const dtos = try zmodu.http.Extract.toDtoList(ctx.allocator, result.items, NotificationDto, toDto);
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
+        }
+
+        fn listCursor(ctx: *http.Context) !void {
+            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+            const uid = authUserId(ctx) orelse {
+                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
+                return;
+            };
+            const unread = ctx.queryInt(usize, "unread", 0) == 1;
+            const after_raw = ctx.queryInt(i64, "after", 0);
+            const limit_raw = ctx.queryInt(i64, "limit", 50);
+            const limit: usize = @intCast(@max(1, @min(100, limit_raw)));
+
+            var result = self.svc.listForUserCursor(uid, if (after_raw > 0) after_raw else null, limit, unread) catch |err| {
+                std.log.err("internal error: {s}", .{@errorName(err)});
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return;
+            };
+            defer result.free(self.svc.store.allocator);
+
+            const dtos = try zmodu.http.Extract.toDtoList(ctx.allocator, result.items, NotificationDto, toDto);
+            try ctx.jsonStruct(200, .{
+                .code = 0,
+                .msg = "",
+                .data = .{ .list = dtos, .next_cursor = result.next_cursor, .has_more = result.has_more },
+            });
         }
 
         fn unreadCount(ctx: *http.Context) !void {

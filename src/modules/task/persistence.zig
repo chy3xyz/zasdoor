@@ -176,8 +176,30 @@ pub const TaskStore = struct {
         // 条件更新命中 0 行 → 已被并发 worker 抢先 claim,放弃本次(调用方重试)。
         if (claimed == 0) return null;
 
-        // Re-read so the returned row reflects the claimed state.
-        return try self.getTaskById(entity.id);
+        // Build the claimed row in memory (avoids a 3rd round-trip re-read).
+        const name = try self.allocator.dupe(u8, entity.name);
+        errdefer self.allocator.free(name);
+        const payload = try self.allocator.dupe(u8, entity.payload);
+        errdefer self.allocator.free(payload);
+        const status = try self.allocator.dupe(u8, "claimed");
+        errdefer self.allocator.free(status);
+        const last_error = try self.allocator.dupe(u8, entity.last_error);
+        errdefer self.allocator.free(last_error);
+        return .{
+            .id = entity.id,
+            .name = name,
+            .payload = payload,
+            .status = status,
+            .tenant_id = entity.tenant_id,
+            .attempts = entity.attempts + 1,
+            .max_attempts = entity.max_attempts,
+            .last_error = last_error,
+            .available_at = entity.available_at,
+            .started_at = now,
+            .finished_at = entity.finished_at,
+            .created_at = entity.created_at orelse 0,
+            .updated_at = now,
+        };
     }
 
     /// Status-guarded finalize: only a row still `claimed` may move to done.
@@ -226,23 +248,38 @@ pub const TaskStore = struct {
         defer q.deinit();
         _ = try q.Where(.{preds.statusEQ(.{ .string = "claimed" })});
         _ = try q.Where(.{preds.started_atLT(.{ .int = now - stale_after })});
+        _ = q.Select(&.{ "id", "attempts", "max_attempts" });
         var found = try q.All();
         defer {
             for (found.items) |*e| zent.codegen.deinitEntity(infos, TaskInfo, e, self.allocator);
             found.deinit();
         }
 
-        // Re-queue every within-budget claim with a single
-        // UPDATE ... WHERE id IN (...) (zent.sql.In); over-budget rows still
-        // go through markFailedOrRetry one by one.
+        // Re-queue every within-budget claim and fail over-budget rows with at
+        // most one batched UPDATE ... WHERE id IN (...) each (zent.sql.In).
         var retry_ids: std.ArrayListUnmanaged(i64) = .empty;
         defer retry_ids.deinit(self.allocator);
+        var fail_ids: std.ArrayListUnmanaged(i64) = .empty;
+        defer fail_ids.deinit(self.allocator);
         for (found.items) |e| {
             if (e.attempts >= e.max_attempts) {
-                _ = try self.markFailedOrRetry(e.id, e.attempts, e.max_attempts, "stale (worker died)", now, 0);
+                try fail_ids.append(self.allocator, e.id);
             } else {
                 try retry_ids.append(self.allocator, e.id);
             }
+        }
+        if (fail_ids.items.len > 0) {
+            const vals = try self.allocator.alloc(zent.sql.Value, fail_ids.items.len);
+            defer self.allocator.free(vals);
+            for (fail_ids.items, 0..) |id, i| vals[i] = .{ .int = id };
+            var upd = self.client.task.Update();
+            defer upd.deinit();
+            _ = try upd.set("status", .{ .string = "failed" });
+            _ = try upd.setFieldValue("finished_at", now);
+            _ = try upd.set("last_error", .{ .string = "stale (worker died)" });
+            _ = try upd.setFieldValue("updated_at", now);
+            _ = try upd.Where(.{zent.sql.In("id", vals)});
+            _ = try upd.Save();
         }
         if (retry_ids.items.len > 0) {
             const vals = try self.allocator.alloc(zent.sql.Value, retry_ids.items.len);

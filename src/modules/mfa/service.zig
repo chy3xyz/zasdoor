@@ -55,9 +55,7 @@ pub const MfaService = struct {
 
     /// Verify a TOTP code as a login factor (credential must already be enabled).
     pub fn verifyTotp(self: *MfaService, user_id: i64, code: []const u8) MfaError!bool {
-        const enabled = self.store.getTotpEnabled(user_id) catch return error.NotConfigured;
-        if (!enabled) return error.NotConfigured;
-        const secret = self.store.getTotpSecret(user_id) catch return error.NotConfigured;
+        const secret = self.store.getEnabledTotpSecret(user_id) catch return error.NotConfigured;
         const s = secret orelse return error.NotConfigured;
         defer self.allocator.free(s);
         const counter = totp.counterAt(self.now(), self.time_step_seconds);
@@ -68,44 +66,49 @@ pub const MfaService = struct {
     /// Generate a fresh set of recovery codes (hashed) for a user.
     pub fn generateRecoveryCodes(self: *MfaService, tenant_id: i64, user_id: i64, count: usize) ![][]const u8 {
         const n = if (count == 0) 10 else count;
-        var out = try self.allocator.alloc([]const u8, n);
+        const out = try self.allocator.alloc([]const u8, n);
+        const hashes = try self.allocator.alloc([]const u8, n);
         var made: usize = 0;
+        defer {
+            for (hashes[0..made]) |h| self.allocator.free(h);
+            self.allocator.free(hashes);
+        }
         errdefer {
             for (out[0..made]) |c| self.allocator.free(c);
             self.allocator.free(out);
         }
         for (0..n) |i| {
             const raw = self.randomCode() catch return error.Unexpected;
-            errdefer self.allocator.free(raw);
-            const hash = recoveryHash(self.allocator, raw) catch return error.Unexpected;
-            defer self.allocator.free(hash);
-            _ = self.store.createRecoveryCode(tenant_id, user_id, hash, 0, self.now()) catch return error.Unexpected;
+            const hash = recoveryHash(self.allocator, raw) catch {
+                self.allocator.free(raw);
+                return error.Unexpected;
+            };
             out[i] = raw;
+            hashes[i] = hash;
             made += 1;
         }
+        _ = self.store.replaceRecoveryCodesBatch(tenant_id, user_id, hashes, self.now()) catch return error.Unexpected;
         return out;
     }
 
     /// Validate a recovery code; marks it used on success.
-    pub fn verifyRecoveryCode(self: *MfaService, user_id: i64, code: []const u8) MfaError!bool {
+    pub fn verifyRecoveryCode(self: *MfaService, user_id: i64, code: []const u8) !bool {
         const hash = recoveryHash(self.allocator, code) catch return error.Unexpected;
         defer self.allocator.free(hash);
-        const id = self.store.findRecoveryByHash(user_id, hash) catch return error.RecoveryMismatch;
-        const rid = id orelse return error.RecoveryMismatch;
-        self.store.markRecoveryUsed(rid, self.now()) catch {};
+        const consumed = try self.store.consumeRecoveryCode(user_id, hash, self.now());
+        if (!consumed) return error.RecoveryMismatch;
         return true;
     }
 
     /// True when the tenant's MFA policy requires a second factor.
-    pub fn mfaRequired(self: *MfaService, tenant_id: i64) bool {
-        const p = self.store.getPolicy(tenant_id) catch return false;
+    pub fn mfaRequired(self: *MfaService, tenant_id: i64) !bool {
+        const p = try self.store.getPolicy(tenant_id);
         return p.require_mfa;
     }
 
     /// True when the user has TOTP enabled (i.e. is MFA capable).
-    pub fn userHasMfa(self: *MfaService, user_id: i64) bool {
-        const enabled = self.store.getTotpEnabled(user_id) catch return false;
-        return enabled;
+    pub fn userHasMfa(self: *MfaService, user_id: i64) !bool {
+        return try self.store.getTotpEnabled(user_id);
     }
 
     fn randomCode(self: *MfaService) ![]const u8 {

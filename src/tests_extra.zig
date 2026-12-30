@@ -158,7 +158,7 @@ test "mfa: enroll -> verify -> enable -> second-factor login" {
     defer allocator.free(code);
 
     try svc.verifyAndEnable(user_id, code);
-    try std.testing.expect(svc.userHasMfa(user_id));
+    try std.testing.expect(try svc.userHasMfa(user_id));
 
     // A fresh code at login time verifies as a second factor.
     const now2 = zmodu.time.wallClockSeconds(std.testing.io);
@@ -228,12 +228,12 @@ test "mfa: policy require_mfa + user capability" {
     var svc = mfa.service.MfaService.init(allocator, std.testing.io, &mfa_store, &sec);
 
     // Default: MFA not required.
-    try std.testing.expect(!svc.mfaRequired(1));
+    try std.testing.expect(!try svc.mfaRequired(1));
 
     // Enable require_mfa via policy upsert.
     try mfa_store.upsertPolicy(1, true, true, true, zmodu.time.wallClockSeconds(std.testing.io));
-    try std.testing.expect(svc.mfaRequired(1));
-    try std.testing.expect(!svc.userHasMfa(5));
+    try std.testing.expect(try svc.mfaRequired(1));
+    try std.testing.expect(!try svc.userHasMfa(5));
 
     // Enrolling + enabling TOTP makes the user MFA-capable.
     const secret = try svc.enrollTotp(1, 5);
@@ -242,7 +242,7 @@ test "mfa: policy require_mfa + user capability" {
     const code = try mfa.totp.generateCode(allocator, secret, counter);
     defer allocator.free(code);
     try svc.verifyAndEnable(5, code);
-    try std.testing.expect(svc.userHasMfa(5));
+    try std.testing.expect(try svc.userHasMfa(5));
 }
 
 test "web3: siwe address derivation (privkey 1 -> known address)" {

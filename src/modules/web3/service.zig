@@ -155,7 +155,9 @@ pub const Web3Service = struct {
         const wallet_row = wallet;
         var wallet_user: i64 = 0;
         if (wallet_row) |w| {
-            wallet_user = w.user_id;
+            if (w.tenant_id == tenant_id) {
+                wallet_user = w.user_id;
+            }
             w.free(self.allocator);
         }
         if (wallet_user == 0) return .{ .token = null, .user_id = 0 };
@@ -217,15 +219,52 @@ pub const Web3Service = struct {
         // from SIWE (which derives lowercase hex from the recovered key) match.
         const norm = normalizeAddress(self.allocator, address) catch return error.Unexpected;
         defer self.allocator.free(norm);
+        const now_s = self.now();
         const row_opt = try self.store.findByAddress(chain, norm);
         if (row_opt) |row| {
-            errdefer row.free(self.allocator);
-            _ = self.store.bindUser(row.id, user_id, self.now()) catch return error.Unexpected;
-            return row;
+            if (row.tenant_id != tenant_id) {
+                row.free(self.allocator);
+                return error.WalletNotFound;
+            }
+            if (row.user_id == user_id) {
+                return row;
+            }
+            if (row.user_id != 0) {
+                row.free(self.allocator);
+                return error.WalletAlreadyBound;
+            }
+            if (!try self.store.claimUnbound(row.id, user_id, now_s)) {
+                row.free(self.allocator);
+                const again_opt = try self.store.findByAddress(chain, norm);
+                if (again_opt) |again| {
+                    if (again.tenant_id != tenant_id) {
+                        again.free(self.allocator);
+                        return error.WalletNotFound;
+                    }
+                    if (again.user_id == user_id) return again;
+                    again.free(self.allocator);
+                }
+                return error.WalletAlreadyBound;
+            }
+            var claimed = row;
+            claimed.user_id = user_id;
+            claimed.updated_at = now_s;
+            return claimed;
         }
-        const id = try self.store.create(tenant_id, chain, norm);
-        _ = try self.store.bindUser(id, user_id, self.now());
-        return self.store.findByAddress(chain, norm);
+        const created = self.store.createForUser(tenant_id, user_id, chain, norm, now_s) catch |err| switch (err) {
+            error.UniqueViolation => blk: {
+                // A concurrent insert won the global address unique index;
+                // resolve it through the same checks as a pre-existing row.
+                const raced_opt = try self.store.findByAddress(chain, norm);
+                if (raced_opt) |raced| {
+                    if (raced.tenant_id == tenant_id and raced.user_id == user_id) break :blk raced;
+                    raced.free(self.allocator);
+                }
+                return error.WalletAlreadyBound;
+            },
+            else => return err,
+        };
+        return created;
     }
 };
 

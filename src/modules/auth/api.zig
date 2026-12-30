@@ -262,14 +262,28 @@ pub fn AuthApi(comptime Service: type) type {
             // session token. The client must call POST /mfa/login/finish with
             // the same credentials plus a TOTP code.
             if (self.mfa) |mfa| {
-                if (mfa.mfaRequired(session.row.tenant_id) and mfa.userHasMfa(session.row.id)) {
+                const required = mfa.mfaRequired(session.row.tenant_id) catch |err| {
+                    std.log.err("[auth] mfa policy check failed: {s}", .{@errorName(err)});
                     self.svc.discardSession(session);
-                    try ctx.jsonStruct(403, .{
-                        .code = 403,
-                        .msg = "需要二次验证",
-                        .data = .{ .mfa_required = true, .login_url = "/api/v1/mfa/login/finish" },
-                    });
+                    try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                     return;
+                };
+                if (required) {
+                    const has_mfa = mfa.userHasMfa(session.row.id) catch |err| {
+                        std.log.err("[auth] mfa user check failed: {s}", .{@errorName(err)});
+                        self.svc.discardSession(session);
+                        try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                        return;
+                    };
+                    if (has_mfa) {
+                        self.svc.discardSession(session);
+                        try ctx.jsonStruct(403, .{
+                            .code = 403,
+                            .msg = "需要二次验证",
+                            .data = .{ .mfa_required = true, .login_url = "/api/v1/mfa/login/finish" },
+                        });
+                        return;
+                    }
                 }
             }
             defer self.svc.freeSession(session);

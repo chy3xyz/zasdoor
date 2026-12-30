@@ -390,7 +390,9 @@ pub fn OAuthApi(comptime Service: type, comptime UserService: type) type {
             const row_opt = self.svc.iam_svc.store.findRefreshTokenByHash(hash) catch null;
             if (row_opt) |row| {
                 row.free(self.svc.iam_svc.allocator);
-                self.svc.iam_svc.store.revokeRefreshToken(row.id, zmodu.time.wallClockSeconds(self.svc.io)) catch {};
+                self.svc.iam_svc.store.revokeRefreshToken(row.id, zmodu.time.wallClockSeconds(self.svc.io)) catch |err| {
+                    std.log.err("[oauth] refresh token revoke failed: {s}", .{@errorName(err)});
+                };
             }
             try ctx.text(200, "");
         }

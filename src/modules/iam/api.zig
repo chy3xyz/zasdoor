@@ -446,11 +446,26 @@ pub fn IamApi(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(500, 500, "服务器错误");
                 return;
             };
-            if (role_opt) |r| r.free(self.svc.allocator) else {
+            const role = role_opt orelse {
                 try ctx.sendErrorResponse(404, 404, "角色不存在");
                 return;
+            };
+            defer role.free(self.svc.allocator);
+
+            const target_opt = self.user_svc.getUserById(req.user_id) catch {
+                try ctx.sendErrorResponse(500, 500, "服务器错误");
+                return;
+            };
+            const target = target_opt orelse {
+                try ctx.sendErrorResponse(404, 404, "用户不存在");
+                return;
+            };
+            defer target.free(self.user_svc.store.allocator);
+            if (target.tenant_id != self.default_tenant_id or role.tenant_id != self.default_tenant_id) {
+                try ctx.sendErrorResponse(400, 400, "用户与角色不属于同一租户");
+                return;
             }
-            const assignment_id = self.svc.assignRole(self.default_tenant_id, req.user_id, role_id, req.project_id orelse 0) catch |err| {
+            const assignment_id = self.svc.assignRole(self.default_tenant_id, req.user_id, role_id, req.project_id orelse role.project_id) catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;

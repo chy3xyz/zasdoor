@@ -96,14 +96,6 @@ pub const Store = struct {
             \\RETURNING "count"
         ;
         const driver = self.client.driver;
-        const dialect = driver.dialect();
-        var translated: ?[]u8 = null;
-        defer if (translated) |sql_text| self.allocator.free(sql_text);
-        const sql_text: []const u8 = if (dialect.kind() == .postgres) blk: {
-            translated = try zent.sql_dialect.translatePlaceholdersAlloc(dialect, self.allocator, upsert_sql);
-            break :blk translated.?;
-        } else upsert_sql;
-
         const args = [_]zent.sql.Value{
             .{ .string = scope },
             .{ .string = key },
@@ -114,9 +106,14 @@ pub const Store = struct {
             .{ .int = window_seconds },
             .{ .int = now },
         };
-        var rows = try driver.query(sql_text, &args);
+        var rendered = try zent.sql_statement.render(driver.dialect(), self.allocator, upsert_sql, &args);
+        defer rendered.deinit(self.allocator);
+        var rows = try driver.query(rendered.sql, rendered.args);
         defer rows.deinit();
-        const row = rows.next() orelse return error.RateLimitUpsertFailed;
+        const row = rows.next() orelse {
+            if (rows.nextError()) |err| return err;
+            return error.RateLimitUpsertFailed;
+        };
         if (rows.nextError()) |err| return err;
         const count = row.getInt(0) orelse return error.RateLimitUpsertFailed;
         return count <= @as(i64, @intCast(max));

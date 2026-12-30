@@ -97,21 +97,28 @@ pub const AuthzService = struct {
         loaded: *?[]iam.RoleRow,
     ) ![]const iam.RoleRow {
         if (loaded.*) |existing| return existing;
+        const a = self.iam_svc.allocator;
         var list = std.ArrayList(iam.RoleRow).empty;
         errdefer {
-            for (list.items) |r| r.free(self.iam_svc.allocator);
-            list.deinit(self.allocator);
+            for (list.items) |r| r.free(a);
+            list.deinit(a);
         }
-        for (role_ids) |rid| {
-            const role_opt = if (tenant_id) |t|
-                try self.iam_svc.getRoleForTenant(rid, t)
-            else
-                try self.iam_svc.getRole(rid);
-            if (role_opt) |role| {
-                try list.append(self.allocator, role);
+        if (self.store) |az_store| {
+            const roles = try az_store.listRolesByIds(a, role_ids, tenant_id);
+            loaded.* = roles;
+            return roles;
+        } else {
+            for (role_ids) |rid| {
+                const role_opt = if (tenant_id) |t|
+                    try self.iam_svc.getRoleForTenant(rid, t)
+                else
+                    try self.iam_svc.getRole(rid);
+                if (role_opt) |role| {
+                    try list.append(a, role);
+                }
             }
         }
-        const slice = try list.toOwnedSlice(self.allocator);
+        const slice = try list.toOwnedSlice(a);
         loaded.* = slice;
         return slice;
     }
@@ -123,7 +130,7 @@ pub const AuthzService = struct {
         role_ids: []const i64,
         tenant_id: ?i64,
         loaded_roles: *?[]iam.RoleRow,
-    ) bool {
+    ) !bool {
         if (std.mem.eql(u8, subject, "*")) return true;
         if (std.mem.startsWith(u8, subject, "user:")) {
             const id = std.fmt.parseInt(i64, subject["user:".len..], 10) catch return false;
@@ -132,7 +139,7 @@ pub const AuthzService = struct {
         if (std.mem.startsWith(u8, subject, "role:")) {
             if (role_ids.len == 0) return false;
             const key = subject["role:".len..];
-            const roles = self.loadRolesOnce(role_ids, tenant_id, loaded_roles) catch return false;
+            const roles = try self.loadRolesOnce(role_ids, tenant_id, loaded_roles);
             for (roles) |role| {
                 if (std.mem.eql(u8, role.key, key)) return true;
             }
@@ -187,7 +194,7 @@ pub const AuthzService = struct {
         var loaded_roles: ?[]iam.RoleRow = null;
         defer if (loaded_roles) |roles| {
             for (roles) |r| r.free(self.iam_svc.allocator);
-            self.allocator.free(roles);
+            self.iam_svc.allocator.free(roles);
         };
 
         var info: ?DecisionInfo = null;
@@ -205,7 +212,7 @@ pub const AuthzService = struct {
                 if (!patternMatches(p.resource, resource)) continue;
                 if (!patternMatches(p.action, action)) continue;
                 if (!self.conditionMatches(p.condition, context)) continue;
-                if (!self.subjectMatches(p.subject, subject_id, role_ids, context.tenant_id, &loaded_roles)) continue;
+                if (!try self.subjectMatches(p.subject, subject_id, role_ids, context.tenant_id, &loaded_roles)) continue;
                 if (std.mem.eql(u8, p.effect, "deny")) {
                     info = .{ .decision = .deny, .source = .policy, .policy_id = p.id };
                     break;
@@ -252,7 +259,9 @@ pub const AuthzService = struct {
                     @tagName(result.source),
                     result.policy_id orelse 0,
                     context.now,
-                ) catch {};
+                ) catch |err| {
+                    std.log.err("[authz] failed to record decision: {s}", .{@errorName(err)});
+                };
             }
         }
         return result;

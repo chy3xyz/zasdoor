@@ -227,9 +227,12 @@ pub const ScimService = struct {
             return error.EmailTaken;
         }
         // Provisioned users use the federated marker: no usable local
-        // password, so password reset cannot mint one for them.
-        const id = self.users.createFederatedUser(input.display_name, norm, tenant_id, false, zmodu.time.wallClockSeconds(self.io)) catch return error.Unexpected;
-        if (!input.active) self.deactivate(id) catch return error.Unexpected;
+        // password, so password reset cannot mint one for them. An initially
+        // inactive user is inserted directly with token_version = 1 (the value
+        // a post-create token bump would produce), so no partial failure can
+        // leave an active account behind.
+        const now = zmodu.time.wallClockSeconds(self.io);
+        const id = self.users.createFederatedUserWithTokenVersion(input.display_name, norm, tenant_id, false, if (input.active) 0 else 1, now) catch return error.Unexpected;
         return id;
     }
 

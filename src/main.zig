@@ -51,6 +51,8 @@ const orgstruct = @import("modules/orgstruct/root.zig");
 const saml = @import("modules/saml/root.zig");
 const scim = @import("modules/scim/root.zig");
 
+pub const panic = zmodu.panicHook;
+
 /// Set by SIGINT/SIGTERM so the main thread can stop the server gracefully.
 const ShutdownFlag = struct {
     var requested = std.atomic.Value(bool).init(false);
@@ -610,10 +612,14 @@ pub fn main(init: std.process.Init) !void {
         var metrics_ref: *metrics_mod.Metrics = undefined;
         var allow_ips: []const u8 = "";
         var dispatcher_ref: *task.service.Dispatcher = undefined;
+        var pg_pool: ?*db_mod.PgPool = null;
+        var pg_bridge: ?*db_mod.PgPoolBridge = null;
     };
     MetricsRoute.metrics_ref = &metrics;
     MetricsRoute.allow_ips = cfg.metrics_allow_ips;
     MetricsRoute.dispatcher_ref = &dispatcher;
+    MetricsRoute.pg_pool = store_env.pg_pool;
+    MetricsRoute.pg_bridge = store_env.pg_bridge;
     try server.addRoute(.{
         .method = .GET,
         .path = "metrics",
@@ -637,8 +643,15 @@ pub fn main(init: std.process.Init) !void {
                 }
                 const body = try MetricsRoute.metrics_ref.renderPrometheus(ctx.allocator, zmodu.time.wallClockSeconds(ctx.io orelse return error.InternalError));
                 defer ctx.allocator.free(body);
+                var pg_aw: std.Io.Writer.Allocating = .init(ctx.allocator);
+                defer pg_aw.deinit();
+                if (MetricsRoute.pg_pool) |pool| {
+                    if (MetricsRoute.pg_bridge) |bridge| {
+                        try bridge.writePrometheus(&pg_aw.writer, "pg", pool.stats());
+                    }
+                }
                 // Dispatcher counters (previously only incremented internally).
-                const full = try std.fmt.allocPrint(ctx.allocator, "{s}" ++
+                const full = try std.fmt.allocPrint(ctx.allocator, "{s}{s}" ++
                     "# HELP zasdoor_task_processed_total Background tasks completed by the dispatcher.\n" ++
                     "# TYPE zasdoor_task_processed_total counter\n" ++
                     "zasdoor_task_processed_total {d}\n" ++
@@ -646,6 +659,7 @@ pub fn main(init: std.process.Init) !void {
                     "# TYPE zasdoor_task_failed_total counter\n" ++
                     "zasdoor_task_failed_total {d}\n", .{
                     body,
+                    pg_aw.writer.buffered(),
                     MetricsRoute.dispatcher_ref.processed.load(.monotonic),
                     MetricsRoute.dispatcher_ref.failed.load(.monotonic),
                 });

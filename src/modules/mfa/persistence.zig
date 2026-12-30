@@ -53,10 +53,7 @@ pub const MfaStore = struct {
             const id = e.id;
             var u = self.client.totp_credential.Update();
             defer u.deinit();
-            _ = try u.set("secret", .{ .string = secret });
-            _ = try u.setFieldValue("enabled", false);
-            _ = try u.setFieldValue("created_at", now);
-            _ = try u.setFieldValue("updated_at", now);
+            try u.setFields(.{ .secret = secret, .enabled = false, .created_at = now, .updated_at = now });
             _ = try u.Where(.{preds.idEQ(.{ .int = id })});
             _ = try u.Save();
             return;
@@ -87,57 +84,79 @@ pub const MfaStore = struct {
         return e.enabled;
     }
 
+    pub fn getEnabledTotpSecret(self: *MfaStore, user_id: i64) !?[]const u8 {
+        var q = self.client.totp_credential.Query();
+        defer q.deinit();
+        const preds = self.client.totp_credential.predicates;
+        _ = try q.Where(.{preds.user_idEQ(.{ .int = user_id })});
+        _ = q.Select(&.{ "secret", "enabled" });
+        var e = (try q.First()) orelse return null;
+        defer zent.codegen.deinitEntity(infos, TotpInfo, &e, self.allocator);
+        if (!e.enabled) return null;
+        return try self.allocator.dupe(u8, e.secret);
+    }
+
     pub fn setTotpEnabled(self: *MfaStore, user_id: i64, enabled: bool, now: i64) !void {
         const preds = self.client.totp_credential.predicates;
-        var e = (try crud.first(self.client.totp_credential, .{preds.user_idEQ(.{ .int = user_id })})) orelse return;
-        defer zent.codegen.deinitEntity(infos, TotpInfo, &e, self.allocator);
-        const id = e.id;
         var u = self.client.totp_credential.Update();
         defer u.deinit();
-        _ = try u.setFieldValue("enabled", enabled);
-        _ = try u.setFieldValue("verified_at", now);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
+        try u.setFields(.{ .enabled = enabled, .verified_at = now, .updated_at = now });
+        _ = try u.Where(.{preds.user_idEQ(.{ .int = user_id })});
         _ = try u.Save();
     }
 
     // ---- Recovery codes ----
 
-    pub fn createRecoveryCode(self: *MfaStore, tenant_id: i64, user_id: i64, code_hash: []const u8, expires_at: i64, now: i64) !i64 {
-        _ = now;
-        var b = try self.client.recovery_code.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("code_hash", code_hash);
-        _ = try b.setFieldValue("used", false);
-        _ = try b.setFieldValue("expires_at", expires_at);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, RecoveryInfo, &row, self.allocator);
-        return row.id;
+    /// Atomically replace a user's unused recovery codes with a fresh set.
+    /// Used codes are kept as consumed history; all unused codes are deleted
+    /// in the same transaction before the new batch is inserted.
+    pub fn replaceRecoveryCodesBatch(self: *MfaStore, tenant_id: i64, user_id: i64, code_hashes: []const []const u8, now: i64) !usize {
+        var tx = try zent.codegen.beginTx(schema.infos, self.client);
+        defer tx.deinit();
+        {
+            const preds = tx.client.recovery_code.predicates;
+            var d = tx.client.recovery_code.Delete();
+            defer d.deinit();
+            _ = try d.Where(.{
+                preds.tenant_idEQ(.{ .int = tenant_id }),
+                preds.user_idEQ(.{ .int = user_id }),
+                preds.usedEQ(.{ .bool = false }),
+            });
+            _ = try d.Exec();
+        }
+        var inserted: usize = 0;
+        if (code_hashes.len > 0) {
+            var b = try tx.client.recovery_code.BulkInsert();
+            defer b.deinit();
+            for (code_hashes, 0..) |hash, i| {
+                if (i > 0) _ = try b.Next();
+                try b.setFields(.{
+                    .tenant_id = tenant_id,
+                    .user_id = user_id,
+                    .code_hash = hash,
+                    .used = false,
+                    .expires_at = 0,
+                    .created_at = now,
+                    .updated_at = now,
+                });
+            }
+            inserted = try b.SaveExec();
+        }
+        try tx.commit();
+        return inserted;
     }
 
-    /// Find an unused recovery code by its hash.
-    pub fn findRecoveryByHash(self: *MfaStore, user_id: i64, code_hash: []const u8) !?i64 {
-        const preds = self.client.recovery_code.predicates;
-        const u_q = preds.user_idEQ(.{ .int = user_id });
-        const h_q = preds.code_hashEQ(.{ .string = code_hash });
-        const used_q = preds.usedEQ(.{ .bool = false });
-        const and1 = zent.sql.And(&u_q, &h_q);
-        const and2 = zent.sql.And(&and1, &used_q);
-        var e = (try crud.first(self.client.recovery_code, .{and2})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, RecoveryInfo, &e, self.allocator);
-        return e.id;
-    }
-
-    pub fn markRecoveryUsed(self: *MfaStore, id: i64, now: i64) !void {
+    pub fn consumeRecoveryCode(self: *MfaStore, user_id: i64, code_hash: []const u8, now: i64) !bool {
         const preds = self.client.recovery_code.predicates;
         var u = self.client.recovery_code.Update();
         defer u.deinit();
-        _ = try u.setFieldValue("used", true);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        try u.setFields(.{ .used = true, .updated_at = now });
+        _ = try u.Where(.{
+            preds.user_idEQ(.{ .int = user_id }),
+            preds.code_hashEQ(.{ .string = code_hash }),
+            preds.usedEQ(.{ .bool = false }),
+        });
+        return (try u.Save()) > 0;
     }
 
     // ---- Identity providers ----
@@ -180,7 +199,12 @@ pub const MfaStore = struct {
 
     /// Fetch a provider's stored JSON config (owned copy), if it exists.
     pub fn getIdpConfig(self: *MfaStore, provider_id: i64) !?[]const u8 {
-        var e = (try crud.get(self.client.identity_provider, provider_id)) orelse return null;
+        var q = self.client.identity_provider.Query();
+        defer q.deinit();
+        const preds = self.client.identity_provider.predicates;
+        _ = try q.Where(.{preds.idEQ(.{ .int = provider_id })});
+        _ = q.Select(&.{"config"});
+        var e = (try q.First()) orelse return null;
         defer zent.codegen.deinitEntity(infos, IdpInfo, &e, self.allocator);
         return try self.allocator.dupe(u8, e.config);
     }
@@ -419,10 +443,12 @@ pub const MfaStore = struct {
             const id = e.id;
             var u = self.client.mfa_policy.Update();
             defer u.deinit();
-            _ = try u.setFieldValue("require_mfa", require_mfa);
-            _ = try u.setFieldValue("allow_recovery_codes", allow_recovery_codes);
-            _ = try u.setFieldValue("allow_totp", allow_totp);
-            _ = try u.setFieldValue("updated_at", now);
+            try u.setFields(.{
+                .require_mfa = require_mfa,
+                .allow_recovery_codes = allow_recovery_codes,
+                .allow_totp = allow_totp,
+                .updated_at = now,
+            });
             _ = try u.Where(.{preds.idEQ(.{ .int = id })});
             _ = try u.Save();
             return;
@@ -562,10 +588,9 @@ pub const MfaStore = struct {
         if (e.used or e.expires_at < now or !std.mem.eql(u8, e.kind, kind)) return null;
         var u = self.client.webauthn_challenge.Update();
         defer u.deinit();
-        _ = try u.setFieldValue("used", true);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = e.id })});
-        _ = try u.Save();
+        try u.setFields(.{ .used = true, .updated_at = now });
+        _ = try u.Where(.{ preds.idEQ(.{ .int = e.id }), preds.usedEQ(.{ .bool = false }) });
+        if ((try u.Save()) == 0) return null;
         return .{
             .id = e.id,
             .user_id = e.user_id,

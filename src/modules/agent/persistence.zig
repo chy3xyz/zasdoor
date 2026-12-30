@@ -105,21 +105,34 @@ pub const AgentStore = struct {
         budget_period_seconds: i64,
         expires_at: i64,
     ) !i64 {
-        var b = try self.client.agent.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("owner_user_id", owner_user_id);
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("description", description);
-        _ = try b.setFieldValue("capabilities", capabilities);
-        _ = try b.setFieldValue("scopes", scopes);
-        _ = try b.setFieldValue("budget", budget);
-        _ = try b.setFieldValue("budget_period_seconds", budget_period_seconds);
-        _ = try b.setFieldValue("expires_at", expires_at);
-        _ = try b.setFieldValue("active", true);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, AgentInfo, &row, self.allocator);
-        return row.id;
+        var tx = try zent.codegen.beginTx(schema.infos, self.client);
+        defer tx.deinit();
+        const id: i64 = blk: {
+            var b = try tx.client.agent.Create();
+            defer b.deinit();
+            _ = try b.setFieldValue("tenant_id", tenant_id);
+            _ = try b.setFieldValue("owner_user_id", owner_user_id);
+            _ = try b.setFieldValue("name", name);
+            _ = try b.setFieldValue("description", description);
+            _ = try b.setFieldValue("capabilities", capabilities);
+            _ = try b.setFieldValue("scopes", scopes);
+            _ = try b.setFieldValue("budget", budget);
+            _ = try b.setFieldValue("budget_period_seconds", budget_period_seconds);
+            _ = try b.setFieldValue("expires_at", expires_at);
+            _ = try b.setFieldValue("active", true);
+            var row = try b.Save();
+            defer zent.codegen.deinitEntity(infos, AgentInfo, &row, self.allocator);
+            break :blk row.id;
+        };
+        var ub = try tx.client.agent_usage.Create();
+        defer ub.deinit();
+        _ = try ub.setFieldValue("agent_id", id);
+        _ = try ub.setFieldValue("period_start", 0);
+        _ = try ub.setFieldValue("used", 0);
+        var urow = try ub.Save();
+        defer zent.codegen.deinitEntity(infos, AgentUsageInfo, &urow, self.allocator);
+        try tx.commit();
+        return id;
     }
 
     pub fn getById(self: *AgentStore, id: i64) !?AgentRow {
@@ -169,30 +182,52 @@ pub const AgentStore = struct {
         _ = try u.Save();
     }
 
-    /// Look up the current period's usage row for an agent. Returns a new
-    /// (zeroed) row if none exists (caller can insert via upsertUsage).
-    pub fn currentUsage(self: *AgentStore, agent_id: i64) !AgentUsageRow {
+    /// Look up the usage row for an agent, or null when none exists yet.
+    pub fn getUsageRow(self: *AgentStore, agent_id: i64) !?AgentUsageRow {
         const preds = self.client.agent_usage.predicates;
-        var e = (try crud.first(self.client.agent_usage, .{preds.agent_idEQ(.{ .int = agent_id })})) orelse return .{ .id = 0, .agent_id = agent_id, .period_start = 0, .used = 0 };
+        var e = (try crud.first(self.client.agent_usage, .{preds.agent_idEQ(.{ .int = agent_id })})) orelse return null;
         defer zent.codegen.deinitEntity(infos, AgentUsageInfo, &e, self.allocator);
         return self.dupUsage(e);
     }
 
-    /// Insert (or reset) the usage row for an agent and a period start.
-    pub fn upsertUsage(self: *AgentStore, agent_id: i64, period_start: i64, used: i64) !void {
+    /// Look up the usage row for an agent. Returns a zeroed value row
+    /// (`period_start = 0, used = 0`) if none exists; use `getUsageRow` to
+    /// distinguish an absent row from a stored `period_start = 0` row.
+    pub fn currentUsage(self: *AgentStore, agent_id: i64) !AgentUsageRow {
+        return (try self.getUsageRow(agent_id)) orelse .{ .id = 0, .agent_id = agent_id, .period_start = 0, .used = 0 };
+    }
+
+    /// CAS update of `used` for an existing row matching `(agent_id, period_start, expected_used)`.
+    pub fn addUsageIfCurrent(self: *AgentStore, agent_id: i64, expected_period_start: i64, expected_used: i64, new_used: i64, now: i64) !bool {
+        if (new_used == expected_used) return true;
         const preds = self.client.agent_usage.predicates;
-        var existing = try crud.first(self.client.agent_usage, .{preds.agent_idEQ(.{ .int = agent_id })});
-        if (existing) |*e| {
-            defer zent.codegen.deinitEntity(infos, AgentUsageInfo, e, self.allocator);
-            const id = e.id;
-            var u = self.client.agent_usage.Update();
-            defer u.deinit();
-            _ = try u.setFieldValue("period_start", period_start);
-            _ = try u.setFieldValue("used", used);
-            _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-            _ = try u.Save();
-            return;
-        }
+        var u = self.client.agent_usage.Update();
+        defer u.deinit();
+        try u.setFields(.{ .used = new_used, .updated_at = now });
+        _ = try u.Where(.{
+            preds.agent_idEQ(.{ .int = agent_id }),
+            preds.period_startEQ(.{ .int = expected_period_start }),
+            preds.usedEQ(.{ .int = expected_used }),
+        });
+        return (try u.Save()) > 0;
+    }
+
+    /// CAS rollover of an expired period matching `(agent_id, period_start)`.
+    pub fn resetPeriodUsageIfCurrent(self: *AgentStore, agent_id: i64, expected_period_start: i64, new_period_start: i64, initial_used: i64) !bool {
+        const preds = self.client.agent_usage.predicates;
+        var u = self.client.agent_usage.Update();
+        defer u.deinit();
+        try u.setFields(.{ .period_start = new_period_start, .used = initial_used });
+        _ = try u.Where(.{
+            preds.agent_idEQ(.{ .int = agent_id }),
+            preds.period_startEQ(.{ .int = expected_period_start }),
+        });
+        return (try u.Save()) > 0;
+    }
+
+    /// Fallback initial insert for agents whose usage row predates eager creation.
+    pub fn createUsageRow(self: *AgentStore, agent_id: i64, period_start: i64, used: i64) !bool {
+        if (try self.getUsageRow(agent_id) != null) return false;
         var b = try self.client.agent_usage.Create();
         defer b.deinit();
         _ = try b.setFieldValue("agent_id", agent_id);
@@ -200,13 +235,6 @@ pub const AgentStore = struct {
         _ = try b.setFieldValue("used", used);
         var row = try b.Save();
         defer zent.codegen.deinitEntity(infos, AgentUsageInfo, &row, self.allocator);
-    }
-
-    /// Increment `used` by `amount`. Returns the new used count, or null if
-    /// the period has elapsed and was reset to amount.
-    pub fn incrementUsage(self: *AgentStore, agent_id: i64, amount: i64, period_start: i64) !void {
-        const row = try self.currentUsage(agent_id);
-        _ = row;
-        try self.upsertUsage(agent_id, period_start, amount);
+        return true;
     }
 };

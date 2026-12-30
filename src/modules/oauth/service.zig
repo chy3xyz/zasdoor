@@ -583,7 +583,8 @@ pub const OAuthService = struct {
         defer row.free(self.iam_svc.allocator);
         if (!std.mem.eql(u8, row.status, "pending")) return error.InvalidGrant;
         if (row.expires_at < self.now()) return error.ExpiredToken;
-        self.iam_svc.store.resolveDeviceCode(row.id, if (approve) "approved" else "denied", if (approve) user_id else 0, self.now()) catch return error.ServerError;
+        const resolved = self.iam_svc.store.resolveDeviceCode(row.id, if (approve) "approved" else "denied", if (approve) user_id else 0, self.now()) catch return error.ServerError;
+        if (!resolved) return error.InvalidGrant;
     }
 
     fn tokenDevice(self: *OAuthService, device_code: []const u8, client_id: []const u8) OAuthError!TokenIssue {
@@ -617,7 +618,8 @@ pub const OAuthService = struct {
 
         // Single use: mark it used before issuing so a concurrent poll cannot
         // mint two token sets from the same device code.
-        self.iam_svc.store.consumeDeviceCode(row.id, self.now()) catch {};
+        const consumed = self.iam_svc.store.consumeDeviceCode(row.id, self.now()) catch return error.ServerError;
+        if (!consumed) return error.InvalidGrant;
         return self.issueTokensForUser(app, user, row.scope, "", "", "device_code");
     }
 
@@ -745,7 +747,10 @@ pub const OAuthService = struct {
         // accepted. Someone replayed a leaked token -> revoke the whole family
         // (the legitimate holder's current token included).
         if (row.rotated_at != 0) {
-            self.iam_svc.store.revokeRefreshTokenFamily(row.family_id, self.now()) catch {};
+            self.iam_svc.store.revokeRefreshTokenFamily(row.family_id, self.now()) catch |err| {
+                std.log.err("[oauth] refresh token family revoke failed: {s}", .{@errorName(err)});
+                return error.ServerError;
+            };
             return error.InvalidGrant;
         }
         if (row.revoked_at != 0 or row.expires_at < self.now()) return error.InvalidGrant;
@@ -767,10 +772,17 @@ pub const OAuthService = struct {
         const user = user_opt orelse return error.InvalidGrant;
         defer user.free(self.users.store.allocator);
 
-        // Issue the successor first, then mark the presented token single-use.
-        const issue = try self.issueTokensForUser(app, user, row.scope, "", row.family_id, "refresh_token");
-        self.iam_svc.store.rotateRefreshToken(row.id, self.now()) catch {};
-        return issue;
+        // Mark the presented token single-use atomically before issuing the
+        // successor: only the request that wins the CAS may mint tokens.
+        const rotated = self.iam_svc.store.rotateRefreshToken(row.id, self.now()) catch return error.ServerError;
+        if (!rotated) {
+            self.iam_svc.store.revokeRefreshTokenFamily(row.family_id, self.now()) catch |err| {
+                std.log.err("[oauth] refresh token family revoke failed: {s}", .{@errorName(err)});
+                return error.ServerError;
+            };
+            return error.InvalidGrant;
+        }
+        return self.issueTokensForUser(app, user, row.scope, "", row.family_id, "refresh_token");
     }
 
     fn issueTokensForUser(

@@ -355,20 +355,31 @@ pub const OrgStructStore = struct {
     }
 
     pub fn deleteGroup(self: *OrgStructStore, id: i64, tenant_id: i64) !void {
-        const preds = self.client.group.predicates;
-        const id_q = preds.idEQ(.{ .int = id });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var d = self.client.group.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{zent.sql.And(&id_q, &tenant_q)});
-        _ = try d.Exec();
-        // Remove membership edges belonging to this group.
-        const mpreds = self.client.group_member.predicates;
-        const g_q = mpreds.group_idEQ(.{ .int = id });
-        var md = self.client.group_member.Delete();
-        defer md.deinit();
-        _ = try md.Where(.{g_q});
-        _ = try md.Exec();
+        var tx = try zent.codegen.beginTx(schema.infos, self.client);
+        defer tx.deinit();
+        {
+            const preds = tx.client.group.predicates;
+            const id_q = preds.idEQ(.{ .int = id });
+            const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
+            var d = tx.client.group.Delete();
+            defer d.deinit();
+            _ = try d.Where(.{zent.sql.And(&id_q, &tenant_q)});
+            if ((try d.Exec()) == 0) {
+                try tx.commit();
+                return;
+            }
+        }
+        // Remove membership edges belonging to this group in this tenant.
+        {
+            const mpreds = tx.client.group_member.predicates;
+            const g_q = mpreds.group_idEQ(.{ .int = id });
+            const t_q = mpreds.tenant_idEQ(.{ .int = tenant_id });
+            var md = tx.client.group_member.Delete();
+            defer md.deinit();
+            _ = try md.Where(.{zent.sql.And(&g_q, &t_q)});
+            _ = try md.Exec();
+        }
+        try tx.commit();
     }
 
     // ── GroupMember ───────────────────────────────────────────

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-30
+
 ### Changed
 
 - **Modulith module boundaries**: every module now declares its real
@@ -25,6 +27,100 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   v1.0.0 -> v1.1.1. The PostgreSQL pool keeps using `productionRecommended()`,
   which now health-checks connections at most every 5s instead of pinging on
   every borrow.
+- **Upstream dependency upgrade**: zmodu v0.45.0 -> v0.46.0 and zent
+  v1.1.1 -> v1.2.0. Non-breaking bump; brings faster PostgreSQL session reset
+  (`DEALLOCATE ALL` folded into one round trip), `QueryBuilder.apply` /
+  `setFields`, and a fix for module graph comptime quota at 46+ modules.
+- **Upstream dependency upgrade**: zmodu v0.46.0 -> v0.47.0 and zent
+  v1.2.0 -> v1.2.1 (non-breaking). Adopted zent 1.2.1 best practices: canonical
+  `zent.codegen.QueryOptions` for `QueryBuilder.apply`, and
+  `zent.sql_statement.render` for the DB rate limiter upsert (portable `?`
+  placeholders with automatic placeholder-count and mixed-placeholder checks,
+  replacing manual dialect translation). Rate limiter cursor null now checks
+  `rows.nextError()` before returning a generic failure. Verified with the
+  upstream `scripts/check-ai-sql.sh` raw-SQL linter and the zmodu 0.47.0 CLI.
+- **Database best-practice pass**: PostgreSQL `/metrics` now exports
+  `zent_pool_*` and `zent_slow_query_*` families via zent's pool metrics
+  `Bridge` (slow-query threshold 500 ms; `preserve_prepared_on_reset` stays
+  off). Hot reads use `Select` column projection and batched `IN` role lookups
+  instead of N+1 queries; `claimNext` and `requeueStale` save round trips on
+  task claim/requeue; recovery codes are generated with one `BulkInsert`;
+  SAML assertion replay relies on the unique constraint instead of
+  check-then-insert. Multi-field writes adopt `setFields` and `Query.apply`.
+  Updated `docs/development-guide.md` (`setFields`/`apply`/`paged` semantics,
+  `BulkInsert` vs `crud.batchCreate`).
+- **Runtime and query baselines**: `src/main.zig` wires
+  `pub const panic = zmodu.panicHook` (request-context panic logging).
+  File-backed SQLite connections enable `PRAGMA journal_mode=WAL` before
+  migrations. User `listUsers` uses `q.paged()` to fold count into the page
+  query (2 round trips to 1); `file.save` skips its post-insert re-select; `ai`
+  provider resolution fetches only the first enabled provider instead of 100
+  rows; `eventstore` `appendNew` no longer counts the stream twice and
+  `getPosition` projects only `last_sequence`.
+
+### Added
+
+- **Keyset cursor endpoints for growing tables**: added non-breaking
+  `GET /api/v1/ai/runs/cursor` (admin, optional `user_id` filter) and
+  `GET /api/v1/notifications/cursor` (optional `unread=1` filter), both backed
+  by `crud.cursorPage` on `id` and returning `{ list, next_cursor, has_more }`.
+  Existing offset endpoints are unchanged; documented in `docs/openapi.yaml`.
+
+### Fixed
+
+- **MFA fail-open on login DB errors**: `mfaRequired` and `userHasMfa` now
+  propagate store errors and the login handler aborts with HTTP 500 (revoking
+  the provisional session) instead of skipping the MFA challenge and issuing a
+  full JWT. Similarly, `authz` role-loading errors now propagate in
+  `authorizeDetailed` instead of silently skipping matching `role:` deny
+  policies, and user token DB faults surface as `Unexpected` (500) instead of
+  `InvalidToken` / `InvalidCredentials`.
+- **Recovery code regeneration contract**: generating new recovery codes now
+  deletes prior unused codes and inserts the new batch in one transaction,
+  matching `docs/openapi.yaml` ("invalidates all previous codes").
+- **Agent budget overspend / lost updates**: `consumeBudget`, `resumeBudget`
+  and period rollover now use compare-and-swap `UPDATE`s on `(agent_id,
+  period_start, used)` with bounded retries instead of read-modify-write
+  overwrites; `agent_usage` initial rows are created with the agent in one
+  transaction and broken unused `incrementUsage` was removed.
+- **AI approval stuck state and leaks**: approval argument validation and
+  target-user checks now run before marking `approved`; notification-skill
+  approval status update and notification insert commit in one transaction.
+  Fixed user rows returned by `user_svc.getUserById` being freed with request
+  arena allocators (which leaked on chat and approval paths) and a shallow-copy
+  dangling-string hazard in provider resolution. `getSession` DB errors now
+  return 500 rather than a misleading 404.
+- **Wallet binding isolation**: `bindWallet` refuses cross-tenant wallets and
+  rebinding a wallet already bound to another user (`404` / `409`), claims
+  unbound wallets via CAS, and creates new bindings in one `INSERT` instead of
+  three statements. SIWE login rejects wallets bound under a different tenant.
+- **Multi-write atomicity and cleanup**: admin `updateUser` applies profile,
+  verified, and admin flags in one statement; `verifyEmail` consumes the token
+  (first, by id, inside a transaction) and marks verified atomically;
+  `deleteRole` cascades `role_assignment` and `deleteApplication` cascades its
+  `application_id` child rows in transactions; SCIM inactive user creation
+  inserts with the final `token_version` directly; `assignRole` verifies target
+  user tenant ownership. OAuth family-revocation and decision-recording
+  failures are logged rather than silently swallowed. Fixed dangling stack
+  pointers in `src/modules/agent/tests.zig` fixture construction.
+
+- **Token and credential single-use races**: OAuth refresh-token rotation,
+  device-code resolve/consume, WebAuthn challenge consumption, and MFA
+  recovery-code redemption are now atomic compare-and-swap `UPDATE`s that
+  check affected rows before issuing tokens / returning success. Concurrent
+  replays return invalid-grant / mismatch and refresh-token reuse revokes the
+  token family. Removed `catch {}` / DB-error-to-null swallowing on OAuth
+  device flows, Web3 SIWE nonce consumption, and recovery-code verification.
+- **Cross-tenant group membership deletion**: `deleteGroup` now deletes group
+  and membership rows inside one transaction and only removes memberships
+  when the tenant-scoped group delete actually matched a row.
+- **Password change atomicity and allocator mismatch**: password hash update
+  and `token_version` bump commit in one transaction (so old JWTs are revoked
+  atomically); fixed `changePassword` freeing a store-allocated hash with the
+  security module's allocator; fixed password hash projection and login
+  session reuse to drop redundant user-row queries. `tenant.update` and
+  `updatePolicyScoped` no longer report unconditional success for
+  cross-tenant or non-existent rows.
 
 ## [0.5.1] - 2026-12-28
 

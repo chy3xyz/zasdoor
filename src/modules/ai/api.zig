@@ -175,6 +175,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try a.post("/ai/approvals/{id}/approve", approveApproval, @ptrCast(@alignCast(self)));
             try a.post("/ai/approvals/{id}/reject", rejectApproval, @ptrCast(@alignCast(self)));
             try a.get("/ai/runs", listRuns, @ptrCast(@alignCast(self)));
+            try a.get("/ai/runs/cursor", listRunsCursor, @ptrCast(@alignCast(self)));
             try a.post("/ai/workflow/run", runWorkflow, @ptrCast(@alignCast(self)));
             try a.get("/ai/metrics", metrics, @ptrCast(@alignCast(self)));
             try a.get("/ai/skills", skills, @ptrCast(@alignCast(self)));
@@ -397,7 +398,12 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "无效的会话 ID");
                 return;
             };
-            const session = (self.svc.store.getSession(sid, uid) catch null) orelse {
+            const session_opt = self.svc.store.getSession(sid, uid) catch |err| {
+                std.log.err("internal error: {s}", .{@errorName(err)});
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return;
+            };
+            const session = session_opt orelse {
                 try ctx.sendErrorResponse(404, 404, "会话不存在");
                 return;
             };
@@ -422,7 +428,12 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "无效的会话 ID");
                 return;
             };
-            const session = (self.svc.store.getSession(sid, uid) catch null) orelse {
+            const session_opt = self.svc.store.getSession(sid, uid) catch |err| {
+                std.log.err("internal error: {s}", .{@errorName(err)});
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return;
+            };
+            const session = session_opt orelse {
                 try ctx.sendErrorResponse(404, 404, "会话不存在");
                 return;
             };
@@ -624,6 +635,28 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             defer result.free(self.svc.store.allocator);
             const dtos = try zmodu.http.Extract.toDtoList(ctx.allocator, result.items, RunDto, toRunDto);
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
+        }
+
+        fn listRunsCursor(ctx: *http.Context) !void {
+            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+            _ = (try requireAdmin(ctx, self)) orelse return;
+            // Admin-only target filter (caller identity comes from JWT), same semantics as /ai/runs.
+            const uid = ctx.queryInt(i64, "user_id", 0); // harden: ignore tenant-from-query
+            const after_raw = ctx.queryInt(i64, "after", 0);
+            const limit_raw = ctx.queryInt(i64, "limit", 50);
+            const limit: usize = @intCast(@max(1, @min(100, limit_raw)));
+            var result = self.svc.store.listRunsCursor(if (uid > 0) uid else null, if (after_raw > 0) after_raw else null, limit) catch |err| {
+                std.log.err("internal error: {s}", .{@errorName(err)});
+                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                return;
+            };
+            defer result.free(self.svc.store.allocator);
+            const dtos = try zmodu.http.Extract.toDtoList(ctx.allocator, result.items, RunDto, toRunDto);
+            try ctx.jsonStruct(200, .{
+                .code = 0,
+                .msg = "",
+                .data = .{ .list = dtos, .next_cursor = result.next_cursor, .has_more = result.has_more },
+            });
         }
 
         fn runWorkflow(ctx: *http.Context) !void {

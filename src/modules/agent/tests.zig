@@ -23,23 +23,15 @@ const Fixture = struct {
     user_svc: user.UserService,
     svc: service.AgentService,
 
-    fn init(allocator: std.mem.Allocator) !Fixture {
-        var env = try openDb(allocator);
-        errdefer env.deinit();
-        var a_store = persist.AgentStore.init(allocator, env.client);
-        var user_store = user.UserStore.init(allocator, env.client);
-        var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "enforce-test" });
-        var user_svc = user.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
-        _ = try user_store.createUser("Owner", "owner@x.com", "hash", false, true, 1, 100);
-        const svc = service.AgentService.init(allocator, std.testing.io, &a_store, &user_svc, &sec, "http://iam.local");
-        return .{
-            .env = env,
-            .a_store = a_store,
-            .user_store = user_store,
-            .sec = sec,
-            .user_svc = user_svc,
-            .svc = svc,
-        };
+    fn init(self: *Fixture, allocator: std.mem.Allocator) !void {
+        self.env = try openDb(allocator);
+        errdefer self.env.deinit();
+        self.a_store = persist.AgentStore.init(allocator, self.env.client);
+        self.user_store = user.UserStore.init(allocator, self.env.client);
+        self.sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "enforce-test" });
+        self.user_svc = user.UserService.init(&self.user_store, &self.sec, std.testing.io, 3600, 86400);
+        _ = try self.user_store.createUser("Owner", "owner@x.com", "hash", false, true, 1, 100);
+        self.svc = service.AgentService.init(allocator, std.testing.io, &self.a_store, &self.user_svc, &self.sec, "http://iam.local");
     }
 
     fn deinit(self: *Fixture) void {
@@ -49,7 +41,8 @@ const Fixture = struct {
 
 test "agent enforcement: authorizeOperation rejects inactive and expired agents first" {
     const a = std.testing.allocator;
-    var f = try Fixture.init(a);
+    var f: Fixture = undefined;
+    try f.init(a);
     defer f.deinit();
     const now = zmodu.time.wallClockSeconds(std.testing.io);
     const aid = try f.svc.createAgent(1, 1, "bot", "", "[\"agent.execute\"]", "[]", 0, 86400, now + 3600);
@@ -66,7 +59,8 @@ test "agent enforcement: authorizeOperation rejects inactive and expired agents 
 
 test "agent enforcement: MissingCapability for undeclared capability" {
     const a = std.testing.allocator;
-    var f = try Fixture.init(a);
+    var f: Fixture = undefined;
+    try f.init(a);
     defer f.deinit();
     const now = zmodu.time.wallClockSeconds(std.testing.io);
     const aid = try f.svc.createAgent(1, 1, "bot", "", "[\"wallet.balance\"]", "[]", 100, 86400, 0);
@@ -86,7 +80,8 @@ test "agent enforcement: MissingCapability for undeclared capability" {
 
 test "agent enforcement: BudgetExceeded before any ledger mutation" {
     const a = std.testing.allocator;
-    var f = try Fixture.init(a);
+    var f: Fixture = undefined;
+    try f.init(a);
     defer f.deinit();
     const now = zmodu.time.wallClockSeconds(std.testing.io);
     const aid = try f.svc.createAgent(1, 1, "bot", "", "[\"agent.execute\"]", "[]", 10, 86400, 0);
@@ -109,7 +104,8 @@ test "agent enforcement: BudgetExceeded before any ledger mutation" {
 
 test "agent enforcement: invoke requires valid agent token and enforces authority" {
     const a = std.testing.allocator;
-    var f = try Fixture.init(a);
+    var f: Fixture = undefined;
+    try f.init(a);
     defer f.deinit();
     const now = zmodu.time.wallClockSeconds(std.testing.io);
     const aid = try f.svc.createAgent(1, 1, "bot", "", "[\"agent.execute\"]", "[]", 5, 86400, 0);
@@ -130,7 +126,8 @@ test "agent enforcement: invoke requires valid agent token and enforces authorit
 
 test "agent enforcement: deactivateFor requires agent.deactivate delegation" {
     const a = std.testing.allocator;
-    var f = try Fixture.init(a);
+    var f: Fixture = undefined;
+    try f.init(a);
     defer f.deinit();
     const aid = try f.svc.createAgent(1, 1, "bot", "", "[\"agent.execute\"]", "[]", 0, 86400, 0);
 
@@ -150,7 +147,8 @@ test "agent enforcement: deactivateFor requires agent.deactivate delegation" {
 
 test "agent enforcement: token issuance gated by agent.token.issue capability" {
     const a = std.testing.allocator;
-    var f = try Fixture.init(a);
+    var f: Fixture = undefined;
+    try f.init(a);
     defer f.deinit();
     const aid = try f.svc.createAgent(1, 1, "bot", "", "[\"agent.execute\"]", "[]", 0, 86400, 0);
 

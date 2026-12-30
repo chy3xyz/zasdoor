@@ -4,6 +4,7 @@ const std = @import("std");
 const zent = @import("zent");
 const crud = zent.crud_helpers;
 const model = @import("model.zig");
+const iam_svc = @import("../iam/service.zig");
 const schema = @import("../../schema.zig");
 const cache_svc = @import("../../services/cache.zig");
 
@@ -141,11 +142,15 @@ pub const AuthzStore = struct {
 
     fn updatePolicyScoped(self: *AuthzStore, id: i64, tenant_id: ?i64, patch: PolicyPatch, now: i64) !bool {
         const preds = self.client.policy.predicates;
-        var e = (try crud.get(self.client.policy, id)) orelse return false;
-        defer zent.codegen.deinitEntity(infos, PolicyInfo, &e, self.allocator);
+        var preds_buf: [2]zent.sql.Predicate = undefined;
+        var n_preds: usize = 0;
+        preds_buf[n_preds] = preds.idEQ(.{ .int = id });
+        n_preds += 1;
         if (tenant_id) |tid| {
-            if (e.tenant_id != tid) return false;
+            preds_buf[n_preds] = preds.tenant_idEQ(.{ .int = tid });
+            n_preds += 1;
         }
+        const where_preds = preds_buf[0..n_preds];
         var u = self.client.policy.Update();
         defer u.deinit();
         if (patch.name) |v| _ = try u.setFieldValue("name", v);
@@ -157,10 +162,77 @@ pub const AuthzStore = struct {
         if (patch.priority) |v| _ = try u.setFieldValue("priority", v);
         if (patch.enabled) |v| _ = try u.setFieldValue("enabled", v);
         _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        _ = try u.Where(where_preds);
+        const affected = try u.Save();
+        if (affected == 0) {
+            if (self.client.policy.driver.dialect().kind() == .mysql) {
+                // MySQL changed-rows count: verify predicate still matches.
+                if (!try crud.exists(self.client.policy, where_preds)) return false;
+            } else {
+                return false;
+            }
+        }
         self.invalidatePolicyCache();
         return true;
+    }
+
+    /// Batch-load roles by id (optionally tenant-scoped) in one query.
+    /// Returns owned `RoleRow`s on `allocator` (free each `r.free(allocator)`
+    /// and the slice with `allocator.free`), in first-seen `role_ids` order.
+    pub fn listRolesByIds(self: *AuthzStore, allocator: std.mem.Allocator, role_ids: []const i64, tenant_id: ?i64) ![]iam_svc.RoleRow {
+        if (role_ids.len == 0) return allocator.alloc(iam_svc.RoleRow, 0);
+        const vals = try allocator.alloc(zent.sql.Value, role_ids.len);
+        defer allocator.free(vals);
+        for (role_ids, 0..) |rid, i| vals[i] = .{ .int = rid };
+
+        const preds = self.client.role.predicates;
+        var preds_buf: [2]zent.sql.Predicate = undefined;
+        var n_preds: usize = 0;
+        preds_buf[n_preds] = zent.sql.In("id", vals);
+        n_preds += 1;
+        if (tenant_id) |tid| {
+            preds_buf[n_preds] = preds.tenant_idEQ(.{ .int = tid });
+            n_preds += 1;
+        }
+        var rows = try crud.all(self.client.role, preds_buf[0..n_preds]);
+        defer self.client.role.deinitRows(&rows);
+
+        var list = std.ArrayList(iam_svc.RoleRow).empty;
+        errdefer {
+            for (list.items) |r| r.free(allocator);
+            list.deinit(allocator);
+        }
+        for (role_ids) |rid| {
+            var already = false;
+            for (list.items) |r| {
+                if (r.id == rid) {
+                    already = true;
+                    break;
+                }
+            }
+            if (already) continue;
+            for (rows.items) |e| {
+                if (e.id != rid) continue;
+                const key = try allocator.dupe(u8, e.key);
+                errdefer allocator.free(key);
+                const name = try allocator.dupe(u8, e.name);
+                errdefer allocator.free(name);
+                const permissions = try allocator.dupe(u8, e.permissions);
+                errdefer allocator.free(permissions);
+                try list.append(allocator, .{
+                    .id = e.id,
+                    .tenant_id = e.tenant_id,
+                    .project_id = e.project_id,
+                    .key = key,
+                    .name = name,
+                    .permissions = permissions,
+                    .created_at = @as(?i64, e.created_at) orelse 0,
+                    .updated_at = @as(?i64, e.updated_at) orelse 0,
+                });
+                break;
+            }
+        }
+        return list.toOwnedSlice(allocator);
     }
 
     fn collect(self: *AuthzStore, rows: anytype) ![]PolicyRow {
@@ -299,26 +371,28 @@ pub const AuthzStore = struct {
 
     /// Most recent decisions first, capped at the given limit.
     pub fn listDecisions(self: *AuthzStore, limit: usize) ![]DecisionRow {
-        var q = self.client.authz_decision.Query();
-        defer q.deinit();
-        _ = try q.OrderBy(&[_]zent.sql.Order{zent.sql.OrderDesc("id")});
-        _ = q.Limit(limit);
-        var rows = try q.All();
-        defer {
-            for (rows.items) |*e| zent.codegen.deinitEntity(infos, DecisionInfo, e, self.allocator);
-            rows.deinit();
-        }
-        return self.collectDecisions(rows.items);
+        return self.listDecisionsScoped(null, limit);
     }
 
     /// Most recent decisions for a specific tenant, capped at the given limit.
     pub fn listDecisionsForTenant(self: *AuthzStore, tenant_id: i64, limit: usize) ![]DecisionRow {
-        const preds = self.client.authz_decision.predicates;
+        return self.listDecisionsScoped(tenant_id, limit);
+    }
+
+    fn listDecisionsScoped(self: *AuthzStore, tenant_id: ?i64, limit: usize) ![]DecisionRow {
+        var preds_buf: [1]zent.sql.Predicate = undefined;
+        var n_preds: usize = 0;
+        if (tenant_id) |tid| {
+            preds_buf[n_preds] = self.client.authz_decision.predicates.tenant_idEQ(.{ .int = tid });
+            n_preds += 1;
+        }
         var q = self.client.authz_decision.Query();
         defer q.deinit();
-        _ = try q.Where(.{preds.tenant_idEQ(.{ .int = tenant_id })});
-        _ = try q.OrderBy(&[_]zent.sql.Order{zent.sql.OrderDesc("id")});
-        _ = q.Limit(limit);
+        try q.apply(zent.codegen.QueryOptions{
+            .where = preds_buf[0..n_preds],
+            .order_by = &[_]zent.sql.Order{zent.sql.OrderDesc("id")},
+            .limit = limit,
+        });
         var rows = try q.All();
         defer {
             for (rows.items) |*e| zent.codegen.deinitEntity(infos, DecisionInfo, e, self.allocator);

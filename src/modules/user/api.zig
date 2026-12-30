@@ -234,19 +234,18 @@ pub fn UserApi(comptime Service: type) type {
                 };
             }
 
-            // Name/email update is optional and independent: missing fields
-            // keep the current stored values.
             if (req.name != null or req.email != null) {
                 const cur_opt = self.svc.getUserById(id) catch |err| {
                     std.log.err("internal error: {s}", .{@errorName(err)});
                     try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                     return;
                 };
-                const cur = cur_opt orelse {
+                if (cur_opt) |cur| {
+                    cur.free(self.svc.store.allocator);
+                } else {
                     try ctx.sendErrorResponse(404, 404, "用户不存在");
                     return;
-                };
-                defer cur.free(self.svc.store.allocator);
+                }
 
                 if (req.email) |new_email| {
                     const taken = self.svc.emailTakenByOther(ctx.allocator, id, new_email) catch {
@@ -258,26 +257,11 @@ pub fn UserApi(comptime Service: type) type {
                         return;
                     }
                 }
-
-                self.svc.updateProfile(id, req.name orelse cur.name, req.email orelse cur.email) catch |err| {
-                    try sendUpdateError(ctx, err);
-                    return;
-                };
             }
-            if (req.verified) |v| {
-                self.svc.setVerified(id, v) catch |err| {
-                    std.log.err("internal error: {s}", .{@errorName(err)});
-                    try ctx.sendErrorResponse(500, 500, "服务器内部错误");
-                    return;
-                };
-            }
-            if (req.admin) |a| {
-                self.svc.setAdmin(id, a) catch |err| {
-                    std.log.err("internal error: {s}", .{@errorName(err)});
-                    try ctx.sendErrorResponse(500, 500, "服务器内部错误");
-                    return;
-                };
-            }
+            self.svc.updateAdminUser(id, req.name, req.email, req.verified, req.admin) catch |err| {
+                try sendUpdateError(ctx, err);
+                return;
+            };
             var detail_buf: [160]u8 = undefined;
             const detail = try std.fmt.bufPrint(&detail_buf, "更新用户 #{d}", .{id});
             self.audit.log(admin_id, ctx.getAttr("audit_actor") orelse "", "user.update", "user", id, detail, zmodu.http.RequestUtil.getRealIp(ctx), true, 0);

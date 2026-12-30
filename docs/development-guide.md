@@ -211,9 +211,62 @@ try tx.commit();
   不要 `@intCast`。**可能为空的聚合用 `SumOrZero`**:空结果集时 `Sum` 对
   SQL NULL 抛 `error.TypeMismatch`,`SumOrZero` 会 COALESCE 回 0
   (参考 `ai.quotaForUser`)。
-- `Count` 返回 `i64`;`q.paged` / `paginatedWithOptions` 内部一次调用完成
-  count + limit/offset。
+- `Count` 返回 `i64`;单表查询优先 `q.paged()`(窗口 `COUNT(*) OVER()` 单条
+  SQL 同时拿行和总数),`crud.paginatedWithOptions` 是分两次 `Count()` +
+  `All()`(2 次网络往返,见 §3.6)。
 - 大表深分页:OFFSET 分页是 O(n),增长表切 `crud.cursorPage`(keyset)。
+
+### 3.6 `setFields`、运行时 `apply` 与单往返分页(zent v1.2)
+
+- **多字段写入用 `setFields(.{...})`**:`Create`/`Update` builder 的
+  `try b.setFields(.{ .name = n, .status = s });` 内部逐字段调 `setFieldValue`,
+  编译期校验字段名与值类型。它**只适合无条件全写的字段**——可选类型字段传
+  `null` 会写入 SQL `NULL`!部分补丁(如 `PolicyPatch`)必须保留
+  `if (patch.x) |v| _ = try u.setFieldValue("x", v);`,不要塞进 `setFields`。
+  字符串值在 `Save()` 之前一直被借用(borrowed),不要提前释放或复用缓冲区。
+- **运行时查询选项用 `q.apply(opts)`**(`!void`,zent ≥1.2.1 推荐配合规范选项包
+  `zent.codegen.QueryOptions`):适合可选谓词/排序/分页参数动态组装的场景,`QueryOptions`
+  字段类型固定(`where: ?[]const sql.Predicate`、`order_by: ?[]const sql.Order`、
+  `limit: ?usize`、`offset`、`with_trashed`、`timeout_ms`、`stats` 等),比匿名 struct
+  字面量多一层类型/补全提示且拼错字段名编译报错。注意 `Select` **不在** `apply` 里,
+  列投影仍单独 `_ = q.Select(&.{"col"});`;builder 一律 `var q = ...; defer q.deinit();`:
+
+  ```zig
+  var q = self.client.authz_decision.Query();
+  defer q.deinit();
+  try q.apply(zent.codegen.QueryOptions{
+      .where = preds_buf[0..n_preds], // []sql.Predicate 隐式转 ?[]const sql.Predicate
+      .order_by = &[_]zent.sql.Order{zent.sql.OrderDesc("id")},
+      .limit = limit,
+  });
+  var rows = try q.All();
+  ```
+
+- **裸 SQL 红线(上游 zent v1.2.1 `docs/AI_SQL_CONTRACT.md` / `SQL_COOKBOOK.md`)**:
+  - 单表 CRUD/分页优先 typed builder / `crud_helpers`;确需 `driver.query/exec` 裸 SQL 时,
+    它**不走** builder 的租户/隐私拦截器——租户表必须套 `zent.scope.forClient` +
+    `withClause`/`writeClause`(注意 `.arg_index` 或 `.marker = .question` 对齐已有参数),
+    或对确有必要的目录/诊断 SQL 标注 `// zent-scope: pass-through <原因>`。
+  - 跨方言占位符统一写 `?` 模板,用 `zent.sql_statement.render(dialect, alloc, tmpl, args)`
+    渲染:自动把 PG 转 `$N`、拒绝混用 `$n` 与 `?`(`error.MixedPlaceholders`)、核对占位符数与
+    `args.len`(`error.ParamCountMismatch`);返回 `Rendered` 用 `defer r.deinit(allocator)`
+    释放。不要手工维护 `if (dialect == .postgres) translate...` 分支。SET 原子自增用
+    `Update().setExprArgs("col", "col + ?", args)`(内部 `b.arg` 按方言编号)。
+  - 遍历结果集:每个 `while (rows.next())` 或取单行后都要检查 `if (rows.nextError()) |e| return e;`
+    (`next() == null` 可能是出错中断,先查 `nextError` 再按未命中处理);`Row.getText` 是借用视图,
+    留存须 `row.textDup`/`alloc.dupe`。
+  - 结果释放四选一不混用:`All`/`First` → `deinitRows`/`deinitEntity`;`AllOwned` → `OwnedRows.deinit()`;
+    `paged()` → `PagedResult.deinit()`(不要再对内部 list 调 `deinitRows`);`*In(arena)` → 只 `arena.deinit()`。
+  - 提交前可跑 zent 源码树里的静态门禁脚本 `bash <zent仓库>/scripts/check-ai-sql.sh <本仓库 src 路径>` 扫未 scope 裸 SQL 与方言混用。
+
+- **`q.paged(page, page_size)` vs `crud.paginatedWithOptions`**:
+  `paginatedWithOptions` 内部执行独立的 `Count()` + `All()` = **2 次数据库往返**,
+  需要排序列白名单校验时用 `crud.paginatedWithOptions(..., .{ .sort_col = ... })`。
+  单表、无 join/group/distinct 的分页用 `try q.paged(page, page_size)` 只要
+  **1 次往返**(把 `COUNT(*) OVER()` 折进分页 SQL;不符合窗口条件的形状回退
+  2 次查询),返回 `PagedResult`:行在 `result.items.items`、总数在
+  `result.total`,释放只调 `var res = ...; defer res.deinit();`(**不要**再对
+  每行手动 `deinitEntity`)。
 
 ---
 
@@ -263,13 +316,26 @@ try tx.commit();
 1. **索引**:凡有按某列过滤/排序的热路径,在 schema 加
    `index.Fields(&.{...})`(复合索引注意列顺序,等值在前、范围在后)。
 2. **批量操作**:循环内逐条 `Update/Exec` 改 `WHERE id IN (...)` 一次
-   (已落地:task `requeueStale` 用 `zent.sql.In` 一条 UPDATE 重排全部未超
-   预算任务);大批量插入用 `BulkInsert` / `crud.batchCreate`。
+   (已落地:task `requeueStale` 用 `zent.sql.In` 对重排与失败两组各发一条
+   UPDATE,整体 ≤3 次 SQL)。注意 **`crud.batchCreate` 只是便利封装,内部循环
+   逐条 `create()`,仍是 N 次往返**;真正单条多值 `INSERT` 要用 `BulkInsert`:
+   `var b = try client.x.BulkInsert(); defer b.deinit();` 首行直接
+   `try b.setFields(.{...})`,后续每行 `b.Next()` 后再 `setFields`,最后
+   `try b.SaveExec()`(借用字符串必须活到 `SaveExec()` 完成)。
 3. **N+1**:列表 + 每行查关联,改 zent `WithEdge`(同 graph 内)或一次
-   `findByIds` 再内存分组。
+   `IN (...)` 批量查询(如 authz `listRolesByIds`)再内存匹配分组。
 4. **分页**:`audit_log`/`ai_run`/`notification` 这类增长表,深分页换
-   `cursorPage`。
-5. **编译期**:zig 本地 path 依赖缓存以 fingerprint 为键,升级 zmodu/
+   `cursorPage`(`GET /audit-logs/cursor`、`GET /ai/runs/cursor`、
+   `GET /notifications/cursor` 已提供基于 `id` 的 keyset 接口,旧 OFFSET 接口
+   保留兼容);单表浅分页要省一次 `Count` 往返用 `q.paged()`(见 §3.6,`listUsers` 已用)。
+5. **PostgreSQL 池指标**:`db.StoreEnv` 在 postgres 模式下堆上创建
+   `zent.sql_pool_metrics.Bridge` 并用 `opts.metrics = bridge.metrics(PgPool.Metrics)`
+   挂进连接池(`slow_query_threshold_ms = 500`,`preserve_prepared_on_reset`
+   保持默认 `false`)。`/metrics` 在原有指标后追加 `bridge.writePrometheus(..., "pg", pool.stats())`
+   输出的 `zent_pool_*` 与 `zent_slow_query_*` 指标(带 `pool="pg"` 标签);
+   SQLite 模式 `pg_pool`/`pg_bridge` 为 null,不输出这些指标。`deinit` 必须先
+   `pool.deinit()` 再 `allocator.destroy(bridge)`(池回调持有 bridge 指针)。
+6. **编译期**:zig 本地 path 依赖缓存以 fingerprint 为键,升级 zmodu/
    zent 后如遇「改了没生效」,用 `zig build --summary all` 确认是否
    重编译,必要时 `ZIG_GLOBAL_CACHE_DIR=/tmp/x` 强制全量。
 
@@ -313,7 +379,7 @@ try tx.commit();
 | `Where` 传动态 slice | zent ≥ v0.29.7 支持 `[]sql.Predicate`;旧版本用元组 |
 | 升级依赖后缓存假象 | `--summary all` / 换 global cache 验证真实编译 |
 | 敏感列全行读出 | `q.Select` 列投影 |
-| 循环逐条写 | `IN (...)` 批量 / batchCreate |
+| 循环逐条写 | `IN (...)` 批量 UPDATE / `BulkInsert`(`batchCreate` 是 N 次单插) |
 | 服务端外呼未校验 | 写入口 + 出站前过 `url_guard`(SSRF 基线) |
 | handler 静默 return | 返回 error,交 dispatcher 记 last_error 重试 |
 | 跨分配器 free | 用产出者的 allocator(见 `freeSession`) |

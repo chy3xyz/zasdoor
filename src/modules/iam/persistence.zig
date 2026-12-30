@@ -616,11 +616,44 @@ pub const IamStore = struct {
     }
 
     pub fn deleteApplication(self: *IamStore, id: i64) !void {
-        const preds = self.client.application.predicates;
-        var d = self.client.application.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try d.Exec();
+        var tx = try zent.codegen.beginTx(schema.infos, self.client);
+        defer tx.deinit();
+        {
+            const preds = tx.client.consent.predicates;
+            var d = tx.client.consent.Delete();
+            defer d.deinit();
+            _ = try d.Where(.{preds.application_idEQ(.{ .int = id })});
+            _ = try d.Exec();
+        }
+        {
+            const preds = tx.client.refresh_token.predicates;
+            var d = tx.client.refresh_token.Delete();
+            defer d.deinit();
+            _ = try d.Where(.{preds.application_idEQ(.{ .int = id })});
+            _ = try d.Exec();
+        }
+        {
+            const preds = tx.client.authorization_code.predicates;
+            var d = tx.client.authorization_code.Delete();
+            defer d.deinit();
+            _ = try d.Where(.{preds.application_idEQ(.{ .int = id })});
+            _ = try d.Exec();
+        }
+        {
+            const preds = tx.client.device_code.predicates;
+            var d = tx.client.device_code.Delete();
+            defer d.deinit();
+            _ = try d.Where(.{preds.application_idEQ(.{ .int = id })});
+            _ = try d.Exec();
+        }
+        {
+            const preds = tx.client.application.predicates;
+            var d = tx.client.application.Delete();
+            defer d.deinit();
+            _ = try d.Where(.{preds.idEQ(.{ .int = id })});
+            _ = try d.Exec();
+        }
+        try tx.commit();
     }
 
     // ── Role ─────────────────────────────────────────────────
@@ -666,6 +699,41 @@ pub const IamStore = struct {
         var e = (try crud.get(self.client.role, id)) orelse return null;
         defer zent.codegen.deinitEntity(infos, RoleInfo, &e, self.allocator);
         return try self.dupRole(e);
+    }
+
+    pub fn listRolesByIds(self: *IamStore, role_ids: []const i64, tenant_id: ?i64) ![]RoleRow {
+        if (role_ids.len == 0) return try self.allocator.alloc(RoleRow, 0);
+        var vals = try self.allocator.alloc(zent.sql.Value, role_ids.len);
+        defer self.allocator.free(vals);
+        for (role_ids, 0..) |id, i| vals[i] = .{ .int = id };
+
+        const preds = self.client.role.predicates;
+        var buf: [2]zent.sql.Predicate = undefined;
+        var n: usize = 0;
+        buf[n] = preds.idIn(vals);
+        n += 1;
+        if (tenant_id) |tid| {
+            buf[n] = preds.tenant_idEQ(.{ .int = tid });
+            n += 1;
+        }
+
+        var q = self.client.role.Query();
+        defer q.deinit();
+        _ = try q.Where(buf[0..n]);
+        var rows = try q.All();
+        defer zent.crud_helpers.deinitRows(infos, RoleInfo, &rows, self.allocator);
+
+        var out = try self.allocator.alloc(RoleRow, rows.items.len);
+        var i: usize = 0;
+        errdefer {
+            for (out[0..i]) |r| r.free(self.allocator);
+            self.allocator.free(out);
+        }
+        for (rows.items) |e| {
+            out[i] = try self.dupRole(e);
+            i += 1;
+        }
+        return out;
     }
 
     pub fn listRolesByProjectForTenant(self: *IamStore, project_id: i64, tenant_id: i64) !RoleListResult {
@@ -716,11 +784,23 @@ pub const IamStore = struct {
     }
 
     pub fn deleteRole(self: *IamStore, id: i64) !void {
-        const preds = self.client.role.predicates;
-        var d = self.client.role.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try d.Exec();
+        var tx = try zent.codegen.beginTx(schema.infos, self.client);
+        defer tx.deinit();
+        {
+            const apreds = tx.client.role_assignment.predicates;
+            var da = tx.client.role_assignment.Delete();
+            defer da.deinit();
+            _ = try da.Where(.{apreds.role_idEQ(.{ .int = id })});
+            _ = try da.Exec();
+        }
+        {
+            const rpreds = tx.client.role.predicates;
+            var dr = tx.client.role.Delete();
+            defer dr.deinit();
+            _ = try dr.Where(.{rpreds.idEQ(.{ .int = id })});
+            _ = try dr.Exec();
+        }
+        try tx.commit();
     }
 
     // ── RoleAssignment ───────────────────────────────────────
@@ -754,8 +834,12 @@ pub const IamStore = struct {
             buf[n] = preds.project_idEQ(.{ .int = pid });
             n += 1;
         }
-        const rows = try crud.all(self.client.role_assignment, buf[0..n]);
-        defer zent.crud_helpers.deinitRows(infos, RoleAssignmentInfo, rows, self.allocator);
+        var q = self.client.role_assignment.Query();
+        defer q.deinit();
+        _ = try q.Where(buf[0..n]);
+        _ = q.Select(&.{"role_id"});
+        var rows = try q.All();
+        defer zent.crud_helpers.deinitRows(infos, RoleAssignmentInfo, &rows, self.allocator);
 
         var out = try self.allocator.alloc(i64, rows.items.len);
         var i: usize = 0;
@@ -1097,17 +1181,20 @@ pub const IamStore = struct {
         _ = try u.Save();
     }
 
-    /// Mark a refresh token as rotated away: single-use. The row is kept so a
-    /// later replay of the same token is detectable as reuse.
-    pub fn rotateRefreshToken(self: *IamStore, id: i64, now: i64) !void {
+    /// Atomically mark a refresh token as rotated away: single-use. The row is
+    /// kept so a later replay of the same token is detectable as reuse. Returns
+    /// false when another writer already rotated or revoked it.
+    pub fn rotateRefreshToken(self: *IamStore, id: i64, now: i64) !bool {
         const preds = self.client.refresh_token.predicates;
         var u = self.client.refresh_token.Update();
         defer u.deinit();
-        _ = try u.setFieldValue("rotated_at", now);
-        _ = try u.setFieldValue("revoked_at", now);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        try u.setFields(.{ .rotated_at = now, .revoked_at = now, .updated_at = now });
+        _ = try u.Where(.{
+            preds.idEQ(.{ .int = id }),
+            preds.rotated_atEQ(.{ .int = 0 }),
+            preds.revoked_atEQ(.{ .int = 0 }),
+        });
+        return (try u.Save()) > 0;
     }
 
     /// Revoke every token in a rotation family (reuse detected).
@@ -1275,15 +1362,14 @@ pub const IamStore = struct {
     }
 
     /// Move a pending device code to approved/denied (user-code confirmation).
-    pub fn resolveDeviceCode(self: *IamStore, id: i64, status: []const u8, user_id: i64, now: i64) !void {
+    /// Returns false if the code was already resolved or consumed.
+    pub fn resolveDeviceCode(self: *IamStore, id: i64, status: []const u8, user_id: i64, now: i64) !bool {
         const preds = self.client.device_code.predicates;
         var u = self.client.device_code.Update();
         defer u.deinit();
-        _ = try u.setFieldValue("status", status);
-        _ = try u.setFieldValue("user_id", user_id);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        try u.setFields(.{ .status = status, .user_id = user_id, .updated_at = now });
+        _ = try u.Where(.{ preds.idEQ(.{ .int = id }), preds.statusEQ(.{ .string = "pending" }) });
+        return (try u.Save()) > 0;
     }
 
     pub fn touchDeviceCode(self: *IamStore, id: i64, now: i64) !void {
@@ -1296,15 +1382,15 @@ pub const IamStore = struct {
         _ = try u.Save();
     }
 
-    /// Single-use: the token grant marks the code used.
-    pub fn consumeDeviceCode(self: *IamStore, id: i64, now: i64) !void {
+    /// Single-use: the token grant marks the code used. Returns false unless
+    /// the code was still approved at update time.
+    pub fn consumeDeviceCode(self: *IamStore, id: i64, now: i64) !bool {
         const preds = self.client.device_code.predicates;
         var u = self.client.device_code.Update();
         defer u.deinit();
-        _ = try u.setFieldValue("status", "used");
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        try u.setFields(.{ .status = "used", .updated_at = now });
+        _ = try u.Where(.{ preds.idEQ(.{ .int = id }), preds.statusEQ(.{ .string = "approved" }) });
+        return (try u.Save()) > 0;
     }
 
     pub fn purgeExpiredDeviceCodes(self: *IamStore, now: i64) !void {

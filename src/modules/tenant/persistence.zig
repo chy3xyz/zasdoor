@@ -97,12 +97,15 @@ pub const TenantStore = struct {
         const preds = self.client.tenant.predicates;
         var upd = self.client.tenant.Update();
         defer upd.deinit();
-        _ = try upd.set("name", .{ .string = name });
-        _ = try upd.set("status", .{ .string = status });
-        _ = try upd.setFieldValue("updated_at", now);
+        try upd.setFields(.{ .name = name, .status = status, .updated_at = now });
         _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Save();
-        return true;
+        const affected = try upd.Save();
+        if (affected > 0) return true;
+        if (self.client.tenant.driver.dialect().kind() == .mysql) {
+            // MySQL reports changed rows: distinguish no-op write from missing id.
+            return crud.exists(self.client.tenant, .{preds.idEQ(.{ .int = id })});
+        }
+        return false;
     }
     /// Total tenant count (dashboard stats).
     pub fn countAll(self: *TenantStore) !i64 {

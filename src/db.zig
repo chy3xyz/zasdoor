@@ -4,7 +4,8 @@
 //! production Postgres instance.
 //!
 //! SQLite keeps a single connection (the driver serialises access with its own
-//! mutex). PostgreSQL is fronted by zent's `ConnPool`: a raw `PostgresDriver`
+//! mutex) and enables WAL journal mode before running migrations. PostgreSQL
+//! is fronted by zent's `ConnPool`: a raw `PostgresDriver`
 //! is not safe to share between HTTP threads, and the pool borrows one
 //! connection per statement/transaction while keeping the same `Driver`
 //! surface for the generated client.
@@ -17,7 +18,8 @@ pub const DriverKind = enum {
     postgres,
 };
 
-const PgPool = zent.sql_pool.ConnPool(zent.sql_postgres.PostgresDriver);
+pub const PgPool = zent.sql_pool.ConnPool(zent.sql_postgres.PostgresDriver);
+pub const PgPoolBridge = zent.sql_pool_metrics.Bridge;
 
 const PgConnectCtx = struct {
     dsn: []u8,
@@ -41,6 +43,7 @@ pub fn StoreEnv(comptime ClientInfos: anytype, comptime MigrateGroups: anytype) 
         kind: DriverKind,
         sqlite: ?*zent.sql_sqlite.SQLiteDriver = null,
         pg_pool: ?*PgPool = null,
+        pg_bridge: ?*PgPoolBridge = null,
         pg_ctx: ?*PgConnectCtx = null,
         client: zent.codegen.client.Client(ClientInfos),
 
@@ -58,6 +61,7 @@ pub fn StoreEnv(comptime ClientInfos: anytype, comptime MigrateGroups: anytype) 
                     errdefer allocator.destroy(driver);
                     driver.* = try zent.sql_sqlite.SQLiteDriver.open(allocator, dsn);
                     errdefer driver.close();
+                    _ = try driver.exec("PRAGMA journal_mode=WAL;", &.{});
                     inline for (MigrateGroups) |gi| {
                         try zent.sql_schema.migrateSchema(allocator, driver.asDriver(), gi);
                     }
@@ -75,9 +79,14 @@ pub fn StoreEnv(comptime ClientInfos: anytype, comptime MigrateGroups: anytype) 
 
                     const pool = try allocator.create(PgPool);
                     errdefer allocator.destroy(pool);
+                    const bridge = try allocator.create(PgPoolBridge);
+                    errdefer allocator.destroy(bridge);
+                    bridge.* = .{};
                     var opts = PgPool.Options.productionRecommended();
                     opts.connect_ctx = ctx;
                     opts.connectCtx = connectPg;
+                    opts.metrics = bridge.metrics(PgPool.Metrics);
+                    opts.slow_query_threshold_ms = 500;
                     pool.* = try PgPool.init(allocator, opts);
                     errdefer pool.deinit();
 
@@ -91,6 +100,7 @@ pub fn StoreEnv(comptime ClientInfos: anytype, comptime MigrateGroups: anytype) 
 
                     self.pg_ctx = ctx;
                     self.pg_pool = pool;
+                    self.pg_bridge = bridge;
                     self.client = zent.codegen.client.makeClient(ClientInfos, allocator, pool.asDriver());
                 },
             }
@@ -114,6 +124,10 @@ pub fn StoreEnv(comptime ClientInfos: anytype, comptime MigrateGroups: anytype) 
                     if (self.pg_pool) |p| {
                         p.deinit();
                         self.allocator.destroy(p);
+                    }
+                    // Destroy after the pool: pool metrics callbacks point at bridge.
+                    if (self.pg_bridge) |b| {
+                        self.allocator.destroy(b);
                     }
                     if (self.pg_ctx) |c| {
                         self.allocator.free(c.dsn);

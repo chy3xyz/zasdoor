@@ -123,6 +123,22 @@ pub const UserStore = struct {
         tenant_id: i64,
         now: i64,
     ) !i64 {
+        return self.createUserWithTokenVersion(name, email, password_hash, verified, admin, tenant_id, 0, now);
+    }
+
+    /// Create a user with an explicit initial `token_version` (SCIM users
+    /// provisioned inactive start at 1, matching a post-create token bump).
+    pub fn createUserWithTokenVersion(
+        self: *UserStore,
+        name: []const u8,
+        email: []const u8,
+        password_hash: []const u8,
+        verified: bool,
+        admin: bool,
+        tenant_id: i64,
+        token_version: i64,
+        now: i64,
+    ) !i64 {
         var b = try self.client.user.Create();
         defer b.deinit();
         _ = try b.setFieldValue("name", name);
@@ -131,6 +147,7 @@ pub const UserStore = struct {
         _ = try b.setFieldValue("verified", verified);
         _ = try b.setFieldValue("admin", admin);
         _ = try b.setFieldValue("tenant_id", tenant_id);
+        _ = try b.setFieldValue("token_version", token_version);
         _ = try b.setFieldValue("created_at", now);
         _ = try b.setFieldValue("updated_at", now);
         var row = try b.Save();
@@ -166,7 +183,12 @@ pub const UserStore = struct {
 
     /// Fetch the stored password hash for a user (sensitive field is not in UserRow).
     pub fn getPasswordHashById(self: *UserStore, id: i64) !?[]const u8 {
-        var entity = (try crud.get(self.client.user, id)) orelse return null;
+        var q = self.client.user.Query();
+        defer q.deinit();
+        const preds = self.client.user.predicates;
+        _ = try q.Where(.{preds.idEQ(.{ .int = id })});
+        _ = q.Select(&.{"password"});
+        var entity = (try q.First()) orelse return null;
         defer zent.codegen.deinitEntity(infos, UserInfo, &entity, self.allocator);
         return try self.allocator.dupe(u8, entity.password);
     }
@@ -201,8 +223,16 @@ pub const UserStore = struct {
                 break :blk false;
             break :blk sort_desc;
         } else false;
-        var result = try crud.paginatedWithOptions(self.client.user, preds_buf[0..n_preds], .{ .sort_col = sort_col_name, .desc = sort_desc_b }, page, page_size);
-        defer result.deinit(infos, UserInfo, self.allocator);
+        var q = self.client.user.Query();
+        defer q.deinit();
+        if (n_preds > 0) _ = try q.Where(preds_buf[0..n_preds]);
+        if (sort_desc_b) {
+            _ = try q.OrderBy(&.{zent.sql.OrderDesc(sort_col_name)});
+        } else {
+            _ = try q.OrderBy(&.{zent.sql.OrderAsc(sort_col_name)});
+        }
+        var result = try q.paged(page, if (page_size == 0) 10 else page_size);
+        defer result.deinit();
 
         var out = try self.allocator.alloc(UserRow, result.items.items.len);
         var n: usize = 0;
@@ -248,6 +278,26 @@ pub const UserStore = struct {
         const preds = self.client.user.predicates;
         _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
         _ = try upd.Save();
+    }
+
+    /// Admin user update in one conditional statement: only non-null fields
+    /// are written so profile + verified + admin never partially commit.
+    pub fn updateAdminUser(self: *UserStore, id: i64, name: ?[]const u8, email: ?[]const u8, verified: ?bool, admin: ?bool, now: i64) !void {
+        if (name == null and email == null and verified == null and admin == null) return;
+        var upd = self.client.user.Update();
+        defer upd.deinit();
+        if (name) |n| _ = try upd.set("name", .{ .string = n });
+        if (email) |e| _ = try upd.set("email", .{ .string = e });
+        if (verified) |v| _ = try upd.setFieldValue("verified", v);
+        if (admin) |a| _ = try upd.setFieldValue("admin", a);
+        _ = try upd.setFieldValue("updated_at", now);
+        const preds = self.client.user.predicates;
+        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
+        _ = try upd.Save();
+        if (self.cache) |c| {
+            var kbuf: [32]u8 = undefined;
+            _ = c.remove(tokenVersionCacheKey(&kbuf, id));
+        }
     }
 
     pub fn setPasswordHash(self: *UserStore, id: i64, password_hash: []const u8, now: i64) !void {
@@ -365,6 +415,39 @@ pub const UserStore = struct {
         defer d.deinit();
         _ = try d.Where(.{preds.user_idEQ(.{ .int = user_id })});
         _ = try d.Exec();
+    }
+
+    /// Consume the specific verification token row and mark the user verified
+    /// in one transaction. Returns false when the token row was already
+    /// consumed by a concurrent request (or the user no longer exists).
+    pub fn verifyEmailAndConsume(self: *UserStore, user_id: i64, token_id: i64, now: i64) !bool {
+        var tx = try zent.codegen.beginTx(schema.infos, self.client);
+        defer tx.deinit();
+        {
+            const tpreds = tx.client.email_verification.predicates;
+            var d = tx.client.email_verification.Delete();
+            defer d.deinit();
+            _ = try d.Where(.{ tpreds.idEQ(.{ .int = token_id }), tpreds.user_idEQ(.{ .int = user_id }) });
+            if ((try d.Exec()) == 0) return false;
+        }
+        {
+            const tpreds = tx.client.email_verification.predicates;
+            var d = tx.client.email_verification.Delete();
+            defer d.deinit();
+            _ = try d.Where(.{tpreds.user_idEQ(.{ .int = user_id })});
+            _ = try d.Exec();
+        }
+        {
+            const upreds = tx.client.user.predicates;
+            var upd = tx.client.user.Update();
+            defer upd.deinit();
+            _ = try upd.setFieldValue("verified", true);
+            _ = try upd.setFieldValue("updated_at", now);
+            _ = try upd.Where(.{upreds.idEQ(.{ .int = user_id })});
+            if ((try upd.Save()) == 0) return false;
+        }
+        try tx.commit();
+        return true;
     }
 
     pub fn deleteExpiredEmailVerifications(self: *UserStore, user_id: i64, now: i64, max_age: i64) !void {
@@ -521,6 +604,36 @@ pub const UserStore = struct {
             preds.created_atGTE(.{ .int = start }),
             preds.created_atLT(.{ .int = end }),
         }));
+    }
+
+    /// Atomically update password hash and bump token_version so a committed
+    /// password change always invalidates previously issued JWTs.
+    pub fn setPasswordAndBumpVersion(self: *UserStore, id: i64, password_hash: []const u8, now: i64) !bool {
+        var tx = try zent.codegen.beginTx(schema.infos, self.client);
+        defer tx.deinit();
+        {
+            const upreds = tx.client.user.predicates;
+            var upd = tx.client.user.Update();
+            defer upd.deinit();
+            try upd.setFields(.{ .password = password_hash, .updated_at = now });
+            _ = try upd.Where(.{upreds.idEQ(.{ .int = id })});
+            if ((try upd.Save()) == 0) return false;
+        }
+        {
+            const upreds = tx.client.user.predicates;
+            var upd = tx.client.user.Update();
+            defer upd.deinit();
+            _ = try upd.setExprArgs("token_version", "token_version + ?", &.{.{ .int = 1 }});
+            _ = try upd.setFieldValue("updated_at", now);
+            _ = try upd.Where(.{upreds.idEQ(.{ .int = id })});
+            if ((try upd.Save()) == 0) return false;
+        }
+        try tx.commit();
+        if (self.cache) |c| {
+            var kbuf: [32]u8 = undefined;
+            _ = c.remove(tokenVersionCacheKey(&kbuf, id));
+        }
+        return true;
     }
 
     /// 递增凭证版本(改密/踢下线),使之前签发的 JWT 全部失效。

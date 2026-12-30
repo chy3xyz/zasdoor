@@ -6,6 +6,7 @@ const persist = @import("persistence.zig");
 
 pub const NotificationRow = persist.NotificationRow;
 pub const NotificationListResult = persist.NotificationListResult;
+pub const NotificationCursorPage = persist.NotificationCursorPage;
 
 pub const NotificationService = struct {
     allocator: std.mem.Allocator,
@@ -23,6 +24,10 @@ pub const NotificationService = struct {
 
     pub fn list(self: *NotificationService, user_id: i64, page: usize, page_size: usize, unread_only: bool) !NotificationListResult {
         return self.store.listForUser(user_id, page, page_size, unread_only);
+    }
+
+    pub fn listForUserCursor(self: *NotificationService, user_id: i64, after: ?i64, page_size: usize, unread_only: bool) !NotificationCursorPage {
+        return self.store.listForUserCursor(user_id, after, page_size, unread_only);
     }
 
     pub fn unreadCount(self: *NotificationService, user_id: i64) !i64 {

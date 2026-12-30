@@ -27,6 +27,7 @@ pub const SessionListResult = persist.SessionListResult;
 pub const MessageListResult = persist.MessageListResult;
 pub const ApprovalListResult = persist.ApprovalListResult;
 pub const RunListResult = persist.RunListResult;
+pub const RunCursorPage = persist.RunCursorPage;
 
 /// Permission code granted to admin users (checked by skills).
 pub const PERM_ADMIN = "admin";
@@ -231,16 +232,9 @@ pub const AiService = struct {
         key: []const u8,
         model: []const u8,
     } {
-        var list = try self.store.listProviders(1, 100);
-        defer list.free(allocator);
-        var chosen: ?ProviderRow = null;
-        for (list.items) |r| {
-            if (r.enabled) {
-                chosen = r;
-                break;
-            }
-        }
-        const row = chosen orelse return null;
+        const fetched = (try self.store.firstEnabledProvider()) orelse return null;
+        defer fetched.free(self.store.allocator);
+        const row = try dupeProviderInto(allocator, fetched);
         errdefer row.free(allocator);
 
         const keys_json = try self.decryptKeys(allocator, row.api_keys_encrypted);
@@ -331,11 +325,13 @@ pub const AiService = struct {
     /// 安全读取对象字段:存在但类型不符返回 error.InvalidArgs
     /// (LLM 经 prompt 注入可能传任意 JSON 类型,禁止直接访问 tag)。
     fn objString(args: std.json.Value, key: []const u8) ?[]const u8 {
+        if (args != .object) return null;
         const v = args.object.get(key) orelse return null;
         return if (v == .string) v.string else null;
     }
 
     fn objInt(args: std.json.Value, key: []const u8) ?i64 {
+        if (args != .object) return null;
         const v = args.object.get(key) orelse return null;
         return if (v == .integer) v.integer else null;
     }
@@ -481,7 +477,7 @@ pub const AiService = struct {
 
         var permissions: []const []const u8 = &.{};
         if (try self.refs.user_svc.getUserById(user_id)) |row| {
-            defer row.free(allocator);
+            defer row.free(self.refs.user_svc.store.allocator);
             if (row.admin) permissions = &.{PERM_ADMIN};
         }
 
@@ -660,34 +656,71 @@ pub const AiService = struct {
     pub fn approve(self: *AiService, allocator: std.mem.Allocator, id: i64, approved_by: i64, do_approve: bool) !bool {
         const row_opt = try self.store.getApproval(id);
         const row = row_opt orelse return false;
-        defer row.free(allocator);
+        defer row.free(self.store.allocator);
         if (!std.mem.eql(u8, row.status, "pending")) return false;
 
         const now = zmodu.time.wallClockSeconds(self.io);
-        const new_status: []const u8 = if (do_approve) "approved" else "rejected";
-        const affected = try self.store.resolveApproval(id, new_status, approved_by, now);
-        if (affected == 0) return false; // 并发下已被他人处理
-
-        // 审批处置写入平台审计日志(合规)。
-        var detail_buf: [160]u8 = undefined;
-        const detail = try std.fmt.bufPrint(&detail_buf, "AI 审批 {s}: {s} #{d}", .{ if (do_approve) "批准" else "拒绝", row.skill_name, id });
-        self.refs.audit_svc.log(approved_by, "", "ai.approval", "ai_approval", id, detail, "", true, 0);
-
         if (do_approve and std.mem.eql(u8, row.skill_name, "zasdoor.notify.send")) {
             const parsed = try std.json.parseFromSlice(std.json.Value, allocator, row.args, .{});
             defer parsed.deinit();
-            const o = parsed.value.object;
+            if (parsed.value != .object) return error.InvalidArgs;
             const uid = objInt(parsed.value, "user_id") orelse return error.InvalidArgs;
             const title = objString(parsed.value, "title") orelse return error.InvalidArgs;
             const body = objString(parsed.value, "body") orelse return error.InvalidArgs;
+            if (parsed.value.object.get("kind")) |kv| {
+                if (kv != .string) return error.InvalidArgs;
+            }
             const kind = objString(parsed.value, "kind") orelse "info";
-            _ = o;
-            // 目标用户必须存在,避免 uid=0 幽灵通知。
+            // 目标用户必须在 CAS 前存在,避免 uid=0 幽灵通知或失败后状态卡在 approved。
             const target = (try self.refs.user_svc.getUserById(uid)) orelse return error.UserNotFound;
-            defer target.free(allocator);
-            _ = try self.refs.notify_svc.notify(uid, title, body, kind);
+            defer target.free(self.refs.user_svc.store.allocator);
+
+            const affected = try self.store.resolveApprovalWithNotification(id, approved_by, now, .{
+                .user_id = uid,
+                .title = title,
+                .body = body,
+                .kind = kind,
+            });
+            if (affected == 0) return false; // 并发下已被他人处理
+            self.logApprovalAudit(approved_by, row.skill_name, id, true);
+            return true;
         }
+
+        const new_status: []const u8 = if (do_approve) "approved" else "rejected";
+        const affected = try self.store.resolveApproval(id, new_status, approved_by, now);
+        if (affected == 0) return false; // 并发下已被他人处理
+        self.logApprovalAudit(approved_by, row.skill_name, id, do_approve);
         return true;
+    }
+
+    fn logApprovalAudit(self: *AiService, approved_by: i64, skill_name: []const u8, id: i64, do_approve: bool) void {
+        var detail_buf: [160]u8 = undefined;
+        const detail = std.fmt.bufPrint(&detail_buf, "AI 审批 {s}: {s} #{d}", .{ if (do_approve) "批准" else "拒绝", skill_name, id }) catch return;
+        self.refs.audit_svc.log(approved_by, "", "ai.approval", "ai_approval", id, detail, "", true, 0);
+    }
+
+    fn dupeProviderInto(allocator: std.mem.Allocator, src: ProviderRow) !ProviderRow {
+        const name = try allocator.dupe(u8, src.name);
+        errdefer allocator.free(name);
+        const endpoint = try allocator.dupe(u8, src.endpoint);
+        errdefer allocator.free(endpoint);
+        const keys = try allocator.dupe(u8, src.api_keys_encrypted);
+        errdefer allocator.free(keys);
+        const models = try allocator.dupe(u8, src.models);
+        errdefer allocator.free(models);
+        const fb = try allocator.dupe(u8, src.fallback_providers);
+        errdefer allocator.free(fb);
+        return .{
+            .id = src.id,
+            .name = name,
+            .endpoint = endpoint,
+            .api_keys_encrypted = keys,
+            .models = models,
+            .fallback_providers = fb,
+            .enabled = src.enabled,
+            .created_at = src.created_at,
+            .updated_at = src.updated_at,
+        };
     }
 };
 

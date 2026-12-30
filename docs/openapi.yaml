@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Zasdoor HTTP API
-  version: 0.5.1
+  version: 0.5.2
   summary: 'Admin framework API: auth, users, IAM/OAuth2/OIDC, MFA/WebAuthn, Web3, agents, AI, files, tasks and operations.'
   description: 'Complete HTTP surface derived from the Zig route registrations in `src/main.zig` and `src/modules/*/api.zig`.
 
@@ -3864,6 +3864,79 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/InternalServerError'
+  /api/v1/notifications/cursor:
+    get:
+      tags:
+      - Notifications
+      summary: List own notifications with keyset (cursor) pagination
+      operationId: GET_api_v1_notifications_cursor
+      description: Constant-time pagination over notification.id. Pass after=next_cursor from the previous page.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: unread
+        in: query
+        required: false
+        schema:
+          type: integer
+          enum:
+          - 0
+          - 1
+        description: 1 to return only unread notifications, 0 or omitted for all.
+      - name: after
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+        description: Return items with id strictly less than this cursor (>0).
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 100
+          default: 50
+        description: Items per page (clamped to 1..100).
+      responses:
+        '200':
+          description: Cursor page result.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                  msg:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      list:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Notification'
+                      next_cursor:
+                        type: integer
+                        format: int64
+                        nullable: true
+                      has_more:
+                        type: boolean
+                    required:
+                    - list
+                    - next_cursor
+                    - has_more
+                required:
+                - code
+                - msg
+                - data
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /api/v1/notifications:
     get:
       tags:
@@ -6982,6 +7055,79 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /api/v1/ai/runs/cursor:
+    get:
+      tags:
+      - AI
+      summary: List AI runs with keyset (cursor) pagination
+      operationId: GET_api_v1_ai_runs_cursor
+      description: Admin only; constant-time pagination over ai_run.id. Pass after=next_cursor from the previous page.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: user_id
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+        description: Filter by user ID (>0).
+      - name: after
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+        description: Return items with id strictly less than this cursor (>0).
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 100
+          default: 50
+        description: Items per page (clamped to 1..100).
+      responses:
+        '200':
+          description: Cursor page result.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                  msg:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      list:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/AiRun'
+                      next_cursor:
+                        type: integer
+                        format: int64
+                        nullable: true
+                      has_more:
+                        type: boolean
+                    required:
+                    - list
+                    - next_cursor
+                    - has_more
+                required:
+                - code
+                - msg
+                - data
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalServerError'
   /api/v1/ai/runs:

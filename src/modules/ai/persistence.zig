@@ -170,6 +170,23 @@ pub const RunListResult = struct {
     }
 };
 
+pub const RunCursorPage = struct {
+    items: []RunRow,
+    next_cursor: ?i64,
+    has_more: bool,
+    pub fn free(self: *RunCursorPage, allocator: std.mem.Allocator) void {
+        for (self.items) |r| r.free(allocator);
+        allocator.free(self.items);
+    }
+};
+
+pub const NotifyApprovalArgs = struct {
+    user_id: i64,
+    title: []const u8,
+    body: []const u8,
+    kind: []const u8,
+};
+
 /// Daily token usage for quota checks (sum by user).
 pub const QuotaAgg = struct {
     tokens_in: i64 = 0,
@@ -340,6 +357,19 @@ pub const AiStore = struct {
         return .{ .items = out, .total = result.total };
     }
 
+    /// First enabled provider ordered by `name` (same ordering as listProviders),
+    /// fetched in a single LIMIT 1 query without decrypting or listing others.
+    pub fn firstEnabledProvider(self: *AiStore) !?ProviderRow {
+        const preds = self.client.ai_provider.predicates;
+        var q = self.client.ai_provider.Query();
+        defer q.deinit();
+        _ = try q.Where(.{preds.enabledEQ(.{ .bool = true })});
+        _ = try q.OrderBy(&[_]zent.sql.Order{.{ .column = .{ .name = "name", .desc = false } }});
+        var e = (try q.First()) orelse return null;
+        defer zent.codegen.deinitEntity(infos, ProviderInfo, &e, self.allocator);
+        return try self.dupProvider(e);
+    }
+
     /// zent.crud_helpers.get — 按主键查单行。
     pub fn getProvider(self: *AiStore, id: i64) !?ProviderRow {
         var entity = (try crud.get(self.client.ai_provider, id)) orelse return null;
@@ -396,18 +426,12 @@ pub const AiStore = struct {
 
     pub fn getSession(self: *AiStore, id: i64, user_id: i64) !?SessionRow {
         const preds = self.client.ai_session.predicates;
-        var q = self.client.ai_session.Query();
-        defer q.deinit();
-        _ = try q.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try q.Where(.{preds.user_idEQ(.{ .int = user_id })});
-        _ = q.Limit(1);
-        var rows = try q.All();
-        defer {
-            for (rows.items) |*e| zent.codegen.deinitEntity(infos, SessionInfo, e, self.allocator);
-            rows.deinit();
-        }
-        if (rows.items.len == 0) return null;
-        return try self.dupSession(rows.items[0]);
+        var e = (try crud.first(self.client.ai_session, .{
+            preds.idEQ(.{ .int = id }),
+            preds.user_idEQ(.{ .int = user_id }),
+        })) orelse return null;
+        defer zent.codegen.deinitEntity(infos, SessionInfo, &e, self.allocator);
+        return try self.dupSession(e);
     }
 
     pub fn touchSession(self: *AiStore, id: i64, now: i64) !void {
@@ -525,17 +549,9 @@ pub const AiStore = struct {
 
     pub fn getApproval(self: *AiStore, id: i64) !?ApprovalRow {
         const preds = self.client.ai_approval.predicates;
-        var q = self.client.ai_approval.Query();
-        defer q.deinit();
-        _ = try q.Where(.{preds.idEQ(.{ .int = id })});
-        _ = q.Limit(1);
-        var rows = try q.All();
-        defer {
-            for (rows.items) |*e| zent.codegen.deinitEntity(infos, ApprovalInfo, e, self.allocator);
-            rows.deinit();
-        }
-        if (rows.items.len == 0) return null;
-        return try self.dupApproval(rows.items[0]);
+        var e = (try crud.first(self.client.ai_approval, .{preds.idEQ(.{ .int = id })})) orelse return null;
+        defer zent.codegen.deinitEntity(infos, ApprovalInfo, &e, self.allocator);
+        return try self.dupApproval(e);
     }
 
     /// 乐观锁:仅当仍为 pending 时更新,返回受影响行数(0 = 已被并发处理)。
@@ -549,6 +565,39 @@ pub const AiStore = struct {
         _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
         _ = try upd.Where(.{preds.statusEQ(.{ .string = "pending" })});
         return try upd.Save();
+    }
+
+    /// Atomically transition `ai_approval` to approved and insert its notification
+    /// in one transaction so neither half commits without the other.
+    pub fn resolveApprovalWithNotification(self: *AiStore, id: i64, approved_by: i64, now: i64, n: NotifyApprovalArgs) !usize {
+        var tx = try zent.codegen.beginTx(schema.infos, self.client);
+        defer tx.deinit();
+        {
+            const preds = tx.client.ai_approval.predicates;
+            var upd = tx.client.ai_approval.Update();
+            defer upd.deinit();
+            _ = try upd.setFieldValue("status", "approved");
+            _ = try upd.setFieldValue("approved_by", approved_by);
+            _ = try upd.setFieldValue("approved_at", now);
+            _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
+            _ = try upd.Where(.{preds.statusEQ(.{ .string = "pending" })});
+            const affected = try upd.Save();
+            if (affected == 0) return 0;
+        }
+        const NotifInfo = comptime @TypeOf(tx.client.notification).entity_info;
+        var b = try tx.client.notification.Create();
+        defer b.deinit();
+        _ = try b.setFieldValue("user_id", n.user_id);
+        _ = try b.setFieldValue("title", n.title);
+        _ = try b.setFieldValue("body", n.body);
+        _ = try b.setFieldValue("read", false);
+        _ = try b.setFieldValue("kind", n.kind);
+        _ = try b.setFieldValue("created_at", now);
+        _ = try b.setFieldValue("updated_at", now);
+        var nrow = try b.Save();
+        defer zent.codegen.deinitEntity(schema.infos, NotifInfo, &nrow, self.allocator);
+        try tx.commit();
+        return 1;
     }
 
     // ── Runs (audit / metrics / quota) ──
@@ -596,6 +645,37 @@ pub const AiStore = struct {
             n += 1;
         }
         return .{ .items = out, .total = result.total };
+    }
+
+    /// Keyset page over `ai_run.id` desc, with the same optional `user_id` filter as listRuns.
+    pub fn listRunsCursor(self: *AiStore, user_id: ?i64, after: ?i64, page_size: usize) !RunCursorPage {
+        var preds_buf: [1]zent.sql.Predicate = undefined;
+        var n_preds: usize = 0;
+        if (user_id) |uid| {
+            preds_buf[n_preds] = self.client.ai_run.predicates.user_idEQ(.{ .int = uid });
+            n_preds += 1;
+        }
+        var page_result = try crud.cursorPage(self.client.ai_run, preds_buf[0..n_preds], .{
+            .cursor_col = "id",
+            .after = after,
+            .desc = true,
+        }, page_size);
+        defer page_result.deinit(infos, RunInfo, self.allocator);
+        var out = try self.allocator.alloc(RunRow, page_result.items.items.len);
+        var n: usize = 0;
+        errdefer {
+            for (out[0..n]) |r| r.free(self.allocator);
+            self.allocator.free(out);
+        }
+        for (page_result.items.items) |e| {
+            out[n] = try self.dupRun(e);
+            n += 1;
+        }
+        return .{
+            .items = out,
+            .next_cursor = page_result.next_cursor,
+            .has_more = page_result.has_more,
+        };
     }
 
     /// Number of runs by `user_id` since `since` (rolling daily quota).

@@ -83,6 +83,22 @@ pub const WalletStore = struct {
         return row.id;
     }
 
+    /// Insert a wallet already bound to `user_id` in a single write.
+    pub fn createForUser(self: *WalletStore, tenant_id: i64, user_id: i64, chain: []const u8, address: []const u8, now: i64) !WalletRow {
+        var b = try self.client.wallet.Create();
+        defer b.deinit();
+        _ = try b.setFieldValue("tenant_id", tenant_id);
+        _ = try b.setFieldValue("user_id", user_id);
+        _ = try b.setFieldValue("chain", chain);
+        _ = try b.setFieldValue("address", address);
+        _ = try b.setFieldValue("verified", false);
+        _ = try b.setFieldValue("created_at", now);
+        _ = try b.setFieldValue("updated_at", now);
+        var row = try b.Save();
+        defer zent.codegen.deinitEntity(infos, WalletInfo, &row, self.allocator);
+        return self.dup(row);
+    }
+
     pub fn findByAddress(self: *WalletStore, chain: []const u8, address: []const u8) !?WalletRow {
         const preds = self.client.wallet.predicates;
         const c_q = preds.chainEQ(.{ .string = chain });
@@ -118,6 +134,21 @@ pub const WalletStore = struct {
         _ = try u.setFieldValue("updated_at", now);
         _ = try u.Where(.{preds.idEQ(.{ .int = id })});
         _ = try u.Save();
+    }
+
+    /// Atomically claim an unbound wallet; returns false if another writer
+    /// bound it first.
+    pub fn claimUnbound(self: *WalletStore, id: i64, user_id: i64, now: i64) !bool {
+        const preds = self.client.wallet.predicates;
+        var u = self.client.wallet.Update();
+        defer u.deinit();
+        _ = try u.setFieldValue("user_id", user_id);
+        _ = try u.setFieldValue("updated_at", now);
+        _ = try u.Where(.{
+            preds.idEQ(.{ .int = id }),
+            preds.user_idEQ(.{ .int = 0 }),
+        });
+        return (try u.Save()) > 0;
     }
 
     pub fn setVerified(self: *WalletStore, id: i64, verified: bool, now: i64) !void {
@@ -185,7 +216,7 @@ pub const WalletStore = struct {
         const used_q = preds.usedEQ(.{ .bool = false });
         const nu_q = zent.sql.And(&n_q, &used_q);
         const all_q = zent.sql.And(&t_q, &nu_q);
-        const raw_row = crud.first(self.client.siwe_nonce, .{all_q}) catch return null;
+        const raw_row = try crud.first(self.client.siwe_nonce, .{all_q});
         const raw_or_null = raw_row orelse return null;
         var row_copy = raw_or_null;
         defer zent.codegen.deinitEntity(infos, SiweNonceInfo, &row_copy, self.allocator);

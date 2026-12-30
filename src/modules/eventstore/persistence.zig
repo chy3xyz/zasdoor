@@ -100,14 +100,26 @@ pub const EventStore = struct {
     ) !i64 {
         const cur = try self.currentVersion(aggregate_type, aggregate_id);
         if (cur != expected_version) return error.VersionConflict;
-        const next_version = cur + 1;
+        return self.appendWithCurrent(tenant_id, aggregate_type, aggregate_id, cur, event_type, payload, actor_id, now);
+    }
 
+    fn appendWithCurrent(
+        self: *EventStore,
+        tenant_id: i64,
+        aggregate_type: []const u8,
+        aggregate_id: []const u8,
+        cur_version: i64,
+        event_type: []const u8,
+        payload: []const u8,
+        actor_id: i64,
+        now: i64,
+    ) !i64 {
         var b = try self.client.event.Create();
         defer b.deinit();
         _ = try b.setFieldValue("tenant_id", tenant_id);
         _ = try b.setFieldValue("aggregate_type", aggregate_type);
         _ = try b.setFieldValue("aggregate_id", aggregate_id);
-        _ = try b.setFieldValue("aggregate_version", next_version);
+        _ = try b.setFieldValue("aggregate_version", cur_version + 1);
         _ = try b.setFieldValue("event_type", event_type);
         _ = try b.setFieldValue("payload", payload);
         _ = try b.setFieldValue("metadata", "{}");
@@ -130,7 +142,7 @@ pub const EventStore = struct {
         now: i64,
     ) !i64 {
         const cur = try self.currentVersion(aggregate_type, aggregate_id);
-        return self.append(tenant_id, aggregate_type, aggregate_id, cur, event_type, payload, actor_id, now);
+        return self.appendWithCurrent(tenant_id, aggregate_type, aggregate_id, cur, event_type, payload, actor_id, now);
     }
 
     /// Fetch the full event stream of an aggregate (oldest first).
@@ -186,7 +198,11 @@ pub const EventStore = struct {
     /// Read the last-consumed sequence for a projection (0 if none).
     pub fn getPosition(self: *EventStore, name: []const u8) !i64 {
         const preds = self.client.event_position.predicates;
-        var e = (try crud.first(self.client.event_position, .{preds.position_nameEQ(.{ .string = name })})) orelse return 0;
+        var q = self.client.event_position.Query();
+        defer q.deinit();
+        _ = try q.Where(.{preds.position_nameEQ(.{ .string = name })});
+        _ = q.Select(&.{"last_sequence"});
+        var e = (try q.First()) orelse return 0;
         defer zent.codegen.deinitEntity(infos, EventPositionInfo, &e, self.allocator);
         return e.last_sequence;
     }

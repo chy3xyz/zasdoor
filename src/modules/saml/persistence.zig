@@ -84,22 +84,20 @@ pub const SamlStore = struct {
 
     /// Insert an assertion id; false means it was already claimed (replay).
     pub fn claimAssertion(self: *SamlStore, tenant_id: i64, provider_id: i64, assertion_id: []const u8, expires_at: i64, now: i64) !bool {
-        const preds = self.client.saml_assertion_replay.predicates;
-        if (try crud.first(self.client.saml_assertion_replay, .{preds.assertion_idEQ(.{ .string = assertion_id })})) |existing| {
-            var e = existing;
-            defer zent.codegen.deinitEntity(infos, ReplayInfo, &e, self.allocator);
-            return false;
-        }
-        var b = try self.client.saml_assertion_replay.Create();
+        var b = try self.client.saml_assertion_replay.BulkInsert();
         defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("provider_id", provider_id);
-        _ = try b.setFieldValue("assertion_id", assertion_id);
-        _ = try b.setFieldValue("expires_at", expires_at);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, ReplayInfo, &row, self.allocator);
+        try b.setFields(.{
+            .tenant_id = tenant_id,
+            .provider_id = provider_id,
+            .assertion_id = assertion_id,
+            .expires_at = expires_at,
+            .created_at = now,
+            .updated_at = now,
+        });
+        _ = b.SaveExec() catch |err| switch (err) {
+            error.UniqueViolation => return false,
+            else => return err,
+        };
         return true;
     }
 

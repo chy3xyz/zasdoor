@@ -107,18 +107,26 @@ pub const AgentService = struct {
     }
 
     /// Current period's remaining budget for an agent (0 = unlimited).
-    /// Rolls the period forward when expired.
+    /// Rolls the period forward when expired without overwriting a newer
+    /// period's concurrent charges (bounded conditional reset + re-read).
     pub fn remainingBudget(self: *AgentService, agent: AgentRow, now_s: i64) !i64 {
         if (agent.budget <= 0) return 0;
         const period = agent.budget_period_seconds;
-        const usage = self.store.currentUsage(agent.id) catch return error.Unexpected;
-        const elapsed = now_s - usage.period_start;
-        if (usage.period_start == 0 or elapsed >= period) {
-            self.store.upsertUsage(agent.id, now_s, 0) catch return error.Unexpected;
-            return agent.budget;
+        var attempt: usize = 0;
+        while (attempt < 4) : (attempt += 1) {
+            const usage_opt = self.store.getUsageRow(agent.id) catch return error.Unexpected;
+            const usage = usage_opt orelse return agent.budget;
+            const elapsed = now_s - usage.period_start;
+            if (usage.period_start == 0 or elapsed >= period) {
+                if (now_s == usage.period_start and usage.used == 0) return agent.budget;
+                const ok = self.store.resetPeriodUsageIfCurrent(agent.id, usage.period_start, now_s, 0) catch return error.Unexpected;
+                if (ok) return agent.budget;
+                continue;
+            }
+            const remain = agent.budget - usage.used;
+            return if (remain < 0) 0 else remain;
         }
-        const remain = agent.budget - usage.used;
-        return if (remain < 0) 0 else remain;
+        return error.Unexpected;
     }
 
     /// Atomically consume `amount` from the agent's remaining budget. Rolls
@@ -126,36 +134,55 @@ pub const AgentService = struct {
     pub fn consumeBudget(self: *AgentService, agent: AgentRow, amount: i64, now_s: i64) BudgetError!i64 {
         if (agent.budget <= 0 or amount <= 0) return 0;
         const period = agent.budget_period_seconds;
-        const usage = self.store.currentUsage(agent.id) catch return error.Unexpected;
-        const elapsed = now_s - usage.period_start;
-        var base_used: i64 = 0;
-        var period_start: i64 = usage.period_start;
-        if (usage.period_start == 0 or elapsed >= period) {
-            period_start = now_s;
-        } else {
-            base_used = usage.used;
+        var attempt: usize = 0;
+        while (attempt < 8) : (attempt += 1) {
+            const usage_opt = self.store.getUsageRow(agent.id) catch return error.Unexpected;
+            if (usage_opt == null) {
+                if (amount > agent.budget) return error.InsufficientBudget;
+                const created = self.store.createUsageRow(agent.id, now_s, amount) catch return error.Unexpected;
+                if (created) return agent.budget - amount;
+                continue;
+            }
+            const usage = usage_opt.?;
+            const elapsed = now_s - usage.period_start;
+            const expired = usage.period_start == 0 or elapsed >= period;
+            const base_used: i64 = if (expired) 0 else usage.used;
+            const available = agent.budget - base_used;
+            if (amount > available) return error.InsufficientBudget;
+            const new_used = base_used + amount;
+            const ok = if (expired)
+                self.store.resetPeriodUsageIfCurrent(agent.id, usage.period_start, now_s, new_used) catch return error.Unexpected
+            else
+                self.store.addUsageIfCurrent(agent.id, usage.period_start, usage.used, new_used, now_s) catch return error.Unexpected;
+            if (!ok) continue;
+            return available - amount;
         }
-        const available = agent.budget - base_used;
-        if (amount > available) return error.InsufficientBudget;
-        self.store.upsertUsage(agent.id, period_start, base_used + amount) catch return error.Unexpected;
-        return available - amount;
+        return error.Unexpected;
     }
 
     /// Refund `amount` to the agent's current-period usage (clamps at 0).
     pub fn resumeBudget(self: *AgentService, agent: AgentRow, amount: i64, now_s: i64) BudgetError!void {
         if (agent.budget <= 0 or amount <= 0) return;
         const period = agent.budget_period_seconds;
-        const usage = self.store.currentUsage(agent.id) catch return error.Unexpected;
-        const elapsed = now_s - usage.period_start;
-        var base_used: i64 = 0;
-        var period_start: i64 = usage.period_start;
-        if (usage.period_start == 0 or elapsed >= period) {
-            period_start = now_s;
-        } else {
-            base_used = usage.used;
+        var attempt: usize = 0;
+        while (attempt < 8) : (attempt += 1) {
+            const usage_opt = self.store.getUsageRow(agent.id) catch return error.Unexpected;
+            const usage = usage_opt orelse return;
+            const elapsed = now_s - usage.period_start;
+            const expired = usage.period_start == 0 or elapsed >= period;
+            if (expired) {
+                if (usage.period_start == now_s and usage.used == 0) return;
+                const ok = self.store.resetPeriodUsageIfCurrent(agent.id, usage.period_start, now_s, 0) catch return error.Unexpected;
+                if (ok) return;
+                continue;
+            }
+            const base_used = usage.used;
+            const new_used: i64 = if (base_used <= amount) 0 else base_used - amount;
+            if (new_used == base_used) return;
+            const ok = self.store.addUsageIfCurrent(agent.id, usage.period_start, base_used, new_used, now_s) catch return error.Unexpected;
+            if (ok) return;
         }
-        const new_used = if (base_used <= amount) 0 else base_used - amount;
-        self.store.upsertUsage(agent.id, period_start, new_used) catch return error.Unexpected;
+        return error.Unexpected;
     }
 
     // ── Authority enforcement ────────────────────────────────────────────

@@ -1768,4 +1768,10 @@ test {
     _ = @import("modules/mfa/tests.zig");
     _ = @import("modules/auth/tests.zig");
     _ = @import("tests_integration.zig");
+    _ = @import("tests_cas_iam.zig");
+    _ = @import("tests_cas_mfa.zig");
+    _ = @import("tests_bestpractice.zig");
+    _ = @import("tests_sec_wave2.zig");
+    _ = @import("tests_user_iam_wave2.zig");
+    _ = @import("tests_perf_wave2.zig");
 }

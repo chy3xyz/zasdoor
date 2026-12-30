@@ -208,9 +208,19 @@ pub fn Web3Api(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "地址格式无效");
                 return;
             }
-            const row_opt = self.svc.bindWallet(self.default_tenant_id, uid, req.chain, req.address) catch {
-                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
-                return;
+            const row_opt = self.svc.bindWallet(self.default_tenant_id, uid, req.chain, req.address) catch |err| switch (err) {
+                error.WalletNotFound => {
+                    try ctx.sendErrorResponse(404, 404, "钱包不存在");
+                    return;
+                },
+                error.WalletAlreadyBound => {
+                    try ctx.sendErrorResponse(409, 409, "钱包已被绑定");
+                    return;
+                },
+                else => {
+                    try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                    return;
+                },
             };
             if (row_opt) |row| {
                 defer row.free(self.svc.allocator);
