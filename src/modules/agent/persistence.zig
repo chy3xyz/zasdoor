@@ -108,36 +108,34 @@ pub const AgentStore = struct {
         var tx = try zent.codegen.beginTx(schema.infos, self.client);
         defer tx.deinit();
         const id: i64 = blk: {
-            var b = try tx.client.agent.Create();
-            defer b.deinit();
-            _ = try b.setFieldValue("tenant_id", tenant_id);
-            _ = try b.setFieldValue("owner_user_id", owner_user_id);
-            _ = try b.setFieldValue("name", name);
-            _ = try b.setFieldValue("description", description);
-            _ = try b.setFieldValue("capabilities", capabilities);
-            _ = try b.setFieldValue("scopes", scopes);
-            _ = try b.setFieldValue("budget", budget);
-            _ = try b.setFieldValue("budget_period_seconds", budget_period_seconds);
-            _ = try b.setFieldValue("expires_at", expires_at);
-            _ = try b.setFieldValue("active", true);
-            var row = try b.Save();
-            defer zent.codegen.deinitEntity(infos, AgentInfo, &row, self.allocator);
+            var row = try crud.create(tx.client.agent, .{
+                .tenant_id = tenant_id,
+                .owner_user_id = owner_user_id,
+                .name = name,
+                .description = description,
+                .capabilities = capabilities,
+                .scopes = scopes,
+                .budget = budget,
+                .budget_period_seconds = budget_period_seconds,
+                .expires_at = expires_at,
+                .active = true,
+            });
+            defer tx.client.agent.deinitRow(&row);
             break :blk row.id;
         };
-        var ub = try tx.client.agent_usage.Create();
-        defer ub.deinit();
-        _ = try ub.setFieldValue("agent_id", id);
-        _ = try ub.setFieldValue("period_start", 0);
-        _ = try ub.setFieldValue("used", 0);
-        var urow = try ub.Save();
-        defer zent.codegen.deinitEntity(infos, AgentUsageInfo, &urow, self.allocator);
+        var urow = try crud.create(tx.client.agent_usage, .{
+            .agent_id = id,
+            .period_start = 0,
+            .used = 0,
+        });
+        defer tx.client.agent_usage.deinitRow(&urow);
         try tx.commit();
         return id;
     }
 
     pub fn getById(self: *AgentStore, id: i64) !?AgentRow {
         var e = (try crud.get(self.client.agent, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, AgentInfo, &e, self.allocator);
+        defer self.client.agent.deinitRow(&e);
         return try self.dup(e);
     }
 
@@ -174,19 +172,14 @@ pub const AgentStore = struct {
 
     pub fn setActive(self: *AgentStore, id: i64, active: bool, now: i64) !void {
         const preds = self.client.agent.predicates;
-        var u = self.client.agent.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("active", active);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        _ = try crud.update(self.client.agent, .{ .active = active, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 
     /// Look up the usage row for an agent, or null when none exists yet.
     pub fn getUsageRow(self: *AgentStore, agent_id: i64) !?AgentUsageRow {
         const preds = self.client.agent_usage.predicates;
         var e = (try crud.first(self.client.agent_usage, .{preds.agent_idEQ(.{ .int = agent_id })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, AgentUsageInfo, &e, self.allocator);
+        defer self.client.agent_usage.deinitRow(&e);
         return self.dupUsage(e);
     }
 
@@ -201,40 +194,31 @@ pub const AgentStore = struct {
     pub fn addUsageIfCurrent(self: *AgentStore, agent_id: i64, expected_period_start: i64, expected_used: i64, new_used: i64, now: i64) !bool {
         if (new_used == expected_used) return true;
         const preds = self.client.agent_usage.predicates;
-        var u = self.client.agent_usage.Update();
-        defer u.deinit();
-        try u.setFields(.{ .used = new_used, .updated_at = now });
-        _ = try u.Where(.{
+        return (try crud.update(self.client.agent_usage, .{ .used = new_used, .updated_at = now }, .{
             preds.agent_idEQ(.{ .int = agent_id }),
             preds.period_startEQ(.{ .int = expected_period_start }),
             preds.usedEQ(.{ .int = expected_used }),
-        });
-        return (try u.Save()) > 0;
+        })) > 0;
     }
 
     /// CAS rollover of an expired period matching `(agent_id, period_start)`.
     pub fn resetPeriodUsageIfCurrent(self: *AgentStore, agent_id: i64, expected_period_start: i64, new_period_start: i64, initial_used: i64) !bool {
         const preds = self.client.agent_usage.predicates;
-        var u = self.client.agent_usage.Update();
-        defer u.deinit();
-        try u.setFields(.{ .period_start = new_period_start, .used = initial_used });
-        _ = try u.Where(.{
+        return (try crud.update(self.client.agent_usage, .{ .period_start = new_period_start, .used = initial_used }, .{
             preds.agent_idEQ(.{ .int = agent_id }),
             preds.period_startEQ(.{ .int = expected_period_start }),
-        });
-        return (try u.Save()) > 0;
+        })) > 0;
     }
 
     /// Fallback initial insert for agents whose usage row predates eager creation.
     pub fn createUsageRow(self: *AgentStore, agent_id: i64, period_start: i64, used: i64) !bool {
         if (try self.getUsageRow(agent_id) != null) return false;
-        var b = try self.client.agent_usage.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("agent_id", agent_id);
-        _ = try b.setFieldValue("period_start", period_start);
-        _ = try b.setFieldValue("used", used);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, AgentUsageInfo, &row, self.allocator);
+        var row = try crud.create(self.client.agent_usage, .{
+            .agent_id = agent_id,
+            .period_start = period_start,
+            .used = used,
+        });
+        defer self.client.agent_usage.deinitRow(&row);
         return true;
     }
 };

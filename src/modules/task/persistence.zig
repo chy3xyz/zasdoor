@@ -98,29 +98,28 @@ pub const TaskStore = struct {
         available_at: i64,
         now: i64,
     ) !i64 {
-        var b = try self.client.task.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("payload", payload);
-        _ = try b.setFieldValue("status", status);
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("attempts", attempts);
-        _ = try b.setFieldValue("max_attempts", max_attempts);
-        _ = try b.setFieldValue("last_error", last_error);
-        _ = try b.setFieldValue("available_at", available_at);
-        _ = try b.setFieldValue("started_at", 0);
-        _ = try b.setFieldValue("finished_at", 0);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, TaskInfo, &row, self.allocator);
+        var row = try crud.create(self.client.task, .{
+            .name = name,
+            .payload = payload,
+            .status = status,
+            .tenant_id = tenant_id,
+            .attempts = attempts,
+            .max_attempts = max_attempts,
+            .last_error = last_error,
+            .available_at = available_at,
+            .started_at = 0,
+            .finished_at = 0,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.task.deinitRow(&row);
         return row.id;
     }
 
     /// zent.crud_helpers.get — 按主键查单行。
     pub fn getTaskById(self: *TaskStore, id: i64) !?TaskRow {
         var entity = (try crud.get(self.client.task, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, TaskInfo, &entity, self.allocator);
+        defer self.client.task.deinitRow(&entity);
         return try self.dupTask(entity);
     }
 
@@ -155,24 +154,26 @@ pub const TaskStore = struct {
         var q = self.client.task.Query();
         defer q.deinit();
         const preds = self.client.task.predicates;
-        _ = try q.Where(.{preds.statusEQ(.{ .string = "pending" })});
-        _ = try q.Where(.{preds.available_atLTE(.{ .int = now })});
+        _ = try q.Where(.{
+            preds.statusEQ(.{ .string = "pending" }),
+            preds.available_atLTE(.{ .int = now }),
+        });
         _ = try q.OrderBy(&[_]zent.sql.Order{zent.sql.OrderAsc("id")});
         _ = q.Limit(1);
         const entity_opt = try q.First();
         var entity = entity_opt orelse return null;
-        defer zent.codegen.deinitEntity(infos, TaskInfo, &entity, self.allocator);
+        defer self.client.task.deinitRow(&entity);
 
         // Mark claimed atomically-ish: only a row still pending may be claimed.
-        var upd = self.client.task.Update();
-        defer upd.deinit();
-        _ = try upd.set("status", .{ .string = "claimed" });
-        _ = try upd.setFieldValue("attempts", entity.attempts + 1);
-        _ = try upd.setFieldValue("started_at", now);
-        _ = try upd.setFieldValue("updated_at", now);
-        _ = try upd.Where(.{preds.idEQ(.{ .int = entity.id })});
-        _ = try upd.Where(.{preds.statusEQ(.{ .string = "pending" })});
-        const claimed = try upd.Save();
+        const claimed = try crud.update(self.client.task, .{
+            .status = "claimed",
+            .attempts = entity.attempts + 1,
+            .started_at = now,
+            .updated_at = now,
+        }, .{
+            preds.idEQ(.{ .int = entity.id }),
+            preds.statusEQ(.{ .string = "pending" }),
+        });
         // 条件更新命中 0 行 → 已被并发 worker 抢先 claim,放弃本次(调用方重试)。
         if (claimed == 0) return null;
 
@@ -207,14 +208,14 @@ pub const TaskStore = struct {
     /// late completion must not overwrite the new owner's result).
     pub fn markDone(self: *TaskStore, id: i64, now: i64) !bool {
         const preds = self.client.task.predicates;
-        var upd = self.client.task.Update();
-        defer upd.deinit();
-        _ = try upd.set("status", .{ .string = "done" });
-        _ = try upd.setFieldValue("finished_at", now);
-        _ = try upd.setFieldValue("updated_at", now);
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Where(.{preds.statusEQ(.{ .string = "claimed" })});
-        return (try upd.Save()) > 0;
+        return (try crud.update(self.client.task, .{
+            .status = "done",
+            .finished_at = now,
+            .updated_at = now,
+        }, .{
+            preds.idEQ(.{ .int = id }),
+            preds.statusEQ(.{ .string = "claimed" }),
+        })) > 0;
     }
 
     /// Mark failed permanently, or schedule a retry (attempts stay as-is; the
@@ -222,22 +223,27 @@ pub const TaskStore = struct {
     /// transition; returns false when the status moved on under us.
     pub fn markFailedOrRetry(self: *TaskStore, id: i64, attempts: i64, max_attempts: i64, last_error: []const u8, now: i64, retry_interval: i64) !bool {
         const preds = self.client.task.predicates;
-        var upd = self.client.task.Update();
-        defer upd.deinit();
         if (attempts >= max_attempts) {
-            _ = try upd.set("status", .{ .string = "failed" });
-            _ = try upd.setFieldValue("finished_at", now);
-            _ = try upd.set("last_error", .{ .string = last_error });
-        } else {
-            _ = try upd.set("status", .{ .string = "pending" });
-            _ = try upd.setFieldValue("available_at", now + retry_interval);
-            _ = try upd.set("last_error", .{ .string = last_error });
-            _ = try upd.setFieldValue("started_at", 0);
+            return (try crud.update(self.client.task, .{
+                .status = "failed",
+                .finished_at = now,
+                .last_error = last_error,
+                .updated_at = now,
+            }, .{
+                preds.idEQ(.{ .int = id }),
+                preds.statusEQ(.{ .string = "claimed" }),
+            })) > 0;
         }
-        _ = try upd.setFieldValue("updated_at", now);
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Where(.{preds.statusEQ(.{ .string = "claimed" })});
-        return (try upd.Save()) > 0;
+        return (try crud.update(self.client.task, .{
+            .status = "pending",
+            .available_at = now + retry_interval,
+            .last_error = last_error,
+            .started_at = 0,
+            .updated_at = now,
+        }, .{
+            preds.idEQ(.{ .int = id }),
+            preds.statusEQ(.{ .string = "claimed" }),
+        })) > 0;
     }
 
     /// Re-queue tasks whose worker died mid-run (`claimed` but started too
@@ -246,14 +252,13 @@ pub const TaskStore = struct {
         const preds = self.client.task.predicates;
         var q = self.client.task.Query();
         defer q.deinit();
-        _ = try q.Where(.{preds.statusEQ(.{ .string = "claimed" })});
-        _ = try q.Where(.{preds.started_atLT(.{ .int = now - stale_after })});
+        _ = try q.Where(.{
+            preds.statusEQ(.{ .string = "claimed" }),
+            preds.started_atLT(.{ .int = now - stale_after }),
+        });
         _ = q.Select(&.{ "id", "attempts", "max_attempts" });
         var found = try q.All();
-        defer {
-            for (found.items) |*e| zent.codegen.deinitEntity(infos, TaskInfo, e, self.allocator);
-            found.deinit();
-        }
+        defer self.client.task.deinitRows(&found);
 
         // Re-queue every within-budget claim and fail over-budget rows with at
         // most one batched UPDATE ... WHERE id IN (...) each (zent.sql.In).
@@ -272,65 +277,58 @@ pub const TaskStore = struct {
             const vals = try self.allocator.alloc(zent.sql.Value, fail_ids.items.len);
             defer self.allocator.free(vals);
             for (fail_ids.items, 0..) |id, i| vals[i] = .{ .int = id };
-            var upd = self.client.task.Update();
-            defer upd.deinit();
-            _ = try upd.set("status", .{ .string = "failed" });
-            _ = try upd.setFieldValue("finished_at", now);
-            _ = try upd.set("last_error", .{ .string = "stale (worker died)" });
-            _ = try upd.setFieldValue("updated_at", now);
-            _ = try upd.Where(.{zent.sql.In("id", vals)});
-            _ = try upd.Save();
+            _ = try crud.update(self.client.task, .{
+                .status = "failed",
+                .finished_at = now,
+                .last_error = "stale (worker died)",
+                .updated_at = now,
+            }, .{zent.sql.In("id", vals)});
         }
         if (retry_ids.items.len > 0) {
             const vals = try self.allocator.alloc(zent.sql.Value, retry_ids.items.len);
             defer self.allocator.free(vals);
             for (retry_ids.items, 0..) |id, i| vals[i] = .{ .int = id };
-            var upd = self.client.task.Update();
-            defer upd.deinit();
-            _ = try upd.set("status", .{ .string = "pending" });
-            _ = try upd.setFieldValue("available_at", now);
-            _ = try upd.setFieldValue("started_at", 0);
-            _ = try upd.setFieldValue("updated_at", now);
-            _ = try upd.Where(.{zent.sql.In("id", vals)});
-            _ = try upd.Save();
+            _ = try crud.update(self.client.task, .{
+                .status = "pending",
+                .available_at = now,
+                .started_at = 0,
+                .updated_at = now,
+            }, .{zent.sql.In("id", vals)});
         }
         return found.items.len;
     }
 
     pub fn retryTask(self: *TaskStore, id: i64, now: i64) !bool {
         const preds = self.client.task.predicates;
-        var upd = self.client.task.Update();
-        defer upd.deinit();
-        _ = try upd.set("status", .{ .string = "pending" });
-        _ = try upd.setFieldValue("attempts", 0);
-        _ = try upd.set("last_error", .{ .string = "" });
-        _ = try upd.setFieldValue("available_at", now);
-        _ = try upd.setFieldValue("started_at", 0);
-        _ = try upd.setFieldValue("finished_at", 0);
-        _ = try upd.setFieldValue("updated_at", now);
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Where(.{preds.statusNE(.{ .string = "pending" })});
-        return (try upd.Save()) > 0;
+        return (try crud.update(self.client.task, .{
+            .status = "pending",
+            .attempts = 0,
+            .last_error = "",
+            .available_at = now,
+            .started_at = 0,
+            .finished_at = 0,
+            .updated_at = now,
+        }, .{
+            preds.idEQ(.{ .int = id }),
+            preds.statusNE(.{ .string = "pending" }),
+        })) > 0;
     }
 
     pub fn cancelTask(self: *TaskStore, id: i64, now: i64) !bool {
         const preds = self.client.task.predicates;
-        var upd = self.client.task.Update();
-        defer upd.deinit();
-        _ = try upd.set("status", .{ .string = "canceled" });
-        _ = try upd.setFieldValue("finished_at", now);
-        _ = try upd.setFieldValue("updated_at", now);
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Where(.{preds.statusEQ(.{ .string = "pending" })});
-        return (try upd.Save()) > 0;
+        return (try crud.update(self.client.task, .{
+            .status = "canceled",
+            .finished_at = now,
+            .updated_at = now,
+        }, .{
+            preds.idEQ(.{ .int = id }),
+            preds.statusEQ(.{ .string = "pending" }),
+        })) > 0;
     }
 
     pub fn deleteTask(self: *TaskStore, id: i64) !void {
         const preds = self.client.task.predicates;
-        var d = self.client.task.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.task, .{preds.idEQ(.{ .int = id })});
     }
 
     pub fn purgeFinished(self: *TaskStore) !usize {
@@ -340,10 +338,7 @@ pub const TaskStore = struct {
         const p3 = preds.statusEQ(.{ .string = "canceled" });
         const or12 = zent.sql.Or(&p1, &p2);
         const or_pred = zent.sql.Or(&or12, &p3);
-        var d = self.client.task.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{or_pred});
-        return try d.Exec();
+        return try crud.delete(self.client.task, .{or_pred});
     }
 
     pub fn countByStatus(self: *TaskStore) !StatusCounts {
@@ -361,10 +356,7 @@ pub const TaskStore = struct {
             .{ "failed", &counts.failed },
             .{ "canceled", &counts.canceled },
         }) |pair| {
-            var q = self.client.task.Query();
-            defer q.deinit();
-            _ = try q.Where(.{preds.statusEQ(.{ .string = pair[0] })});
-            pair[1].* = @intCast(try q.Count());
+            pair[1].* = try crud.count(self.client.task, .{preds.statusEQ(.{ .string = pair[0] })});
         }
         return counts;
     }

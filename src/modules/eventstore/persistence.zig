@@ -114,19 +114,18 @@ pub const EventStore = struct {
         actor_id: i64,
         now: i64,
     ) !i64 {
-        var b = try self.client.event.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("aggregate_type", aggregate_type);
-        _ = try b.setFieldValue("aggregate_id", aggregate_id);
-        _ = try b.setFieldValue("aggregate_version", cur_version + 1);
-        _ = try b.setFieldValue("event_type", event_type);
-        _ = try b.setFieldValue("payload", payload);
-        _ = try b.setFieldValue("metadata", "{}");
-        _ = try b.setFieldValue("actor_id", actor_id);
-        _ = try b.setFieldValue("created_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, EventInfo, &row, self.allocator);
+        var row = try crud.create(self.client.event, .{
+            .tenant_id = tenant_id,
+            .aggregate_type = aggregate_type,
+            .aggregate_id = aggregate_id,
+            .aggregate_version = cur_version + 1,
+            .event_type = event_type,
+            .payload = payload,
+            .metadata = @as([]const u8, "{}"),
+            .actor_id = actor_id,
+            .created_at = now,
+        });
+        defer self.client.event.deinitRow(&row);
         return row.id;
     }
 
@@ -151,8 +150,8 @@ pub const EventStore = struct {
         const t_q = preds.aggregate_typeEQ(.{ .string = aggregate_type });
         const i_q = preds.aggregate_idEQ(.{ .string = aggregate_id });
         const and_q = zent.sql.And(&t_q, &i_q);
-        const rows = try crud.all(self.client.event, .{and_q});
-        defer zent.crud_helpers.deinitRows(infos, EventInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.event, .{and_q});
+        defer self.client.event.deinitRows(&rows);
         var out = try self.allocator.alloc(EventRow, rows.items.len);
         var n: usize = 0;
         errdefer {
@@ -166,15 +165,20 @@ pub const EventStore = struct {
         return out;
     }
 
-    /// Latest events newer than `after_id`, oldest first, up to `limit`.
-    /// Used by the projection worker to drain the stream in order.
+    /// Events newer than `after_id`, ordered by `id` ascending, up to `limit`.
+    /// Used by the projection worker to drain the stream in order. Rows and
+    /// their strings are owned by the caller on `store.allocator`.
     pub fn eventsAfter(self: *EventStore, after_id: i64, limit: usize) ![]EventRow {
+        if (limit == 0) return self.allocator.alloc(EventRow, 0);
+        const sql_limit: usize = @intCast(@min(@as(u64, limit), std.math.maxInt(i64)));
         const preds = self.client.event.predicates;
-        const rows = try crud.all(self.client.event, .{preds.idGT(.{ .int = after_id })});
-        defer zent.crud_helpers.deinitRows(infos, EventInfo, rows, self.allocator);
-        // Keep only the first `limit` in id order (crud.all has no LIMIT without
-        // paginated; for projections we sort by id by default).
-        if (rows.items.len > limit) return self.allocator.alloc(EventRow, 0);
+        var q = self.client.event.Query();
+        defer q.deinit();
+        _ = try q.Where(.{preds.idGT(.{ .int = after_id })});
+        _ = try q.OrderBy(&.{zent.sql.OrderAsc("id")});
+        _ = q.Limit(sql_limit);
+        var rows = try q.All();
+        defer self.client.event.deinitRows(&rows);
         var out = try self.allocator.alloc(EventRow, rows.items.len);
         var n: usize = 0;
         errdefer {
@@ -203,7 +207,7 @@ pub const EventStore = struct {
         _ = try q.Where(.{preds.position_nameEQ(.{ .string = name })});
         _ = q.Select(&.{"last_sequence"});
         var e = (try q.First()) orelse return 0;
-        defer zent.codegen.deinitEntity(infos, EventPositionInfo, &e, self.allocator);
+        defer self.client.event_position.deinitRow(&e);
         return e.last_sequence;
     }
 
@@ -212,23 +216,43 @@ pub const EventStore = struct {
         const preds = self.client.event_position.predicates;
         var existing = try crud.first(self.client.event_position, .{preds.position_nameEQ(.{ .string = name })});
         if (existing) |*e| {
-            defer zent.codegen.deinitEntity(infos, EventPositionInfo, e, self.allocator);
+            defer self.client.event_position.deinitRow(e);
             const id = e.id;
-            var u = self.client.event_position.Update();
-            defer u.deinit();
-            _ = try u.setFieldValue("last_sequence", last_sequence);
-            _ = try u.setFieldValue("processed_at", now);
-            _ = try u.setFieldValue("updated_at", now);
-            _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-            _ = try u.Save();
+            _ = try crud.update(self.client.event_position, .{
+                .last_sequence = last_sequence,
+                .processed_at = now,
+                .updated_at = now,
+            }, .{preds.idEQ(.{ .int = id })});
             return;
         }
-        var b = try self.client.event_position.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("position_name", name);
-        _ = try b.setFieldValue("last_sequence", last_sequence);
-        _ = try b.setFieldValue("processed_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, EventPositionInfo, &row, self.allocator);
+        var row = try crud.create(self.client.event_position, .{
+            .position_name = name,
+            .last_sequence = last_sequence,
+            .processed_at = now,
+        });
+        defer self.client.event_position.deinitRow(&row);
+    }
+
+    // ---- ProjectionState (per-projection JSON state blob) ----
+
+    /// Owned copy of a projection's JSON blob on `out_allocator` (`null` when
+    /// no row exists under `name`). Free the returned slice with `out_allocator`.
+    pub fn getProjectionBlob(self: *EventStore, name: []const u8, out_allocator: std.mem.Allocator) !?[]u8 {
+        const preds = self.client.projection_state.predicates;
+        var row = (try crud.first(self.client.projection_state, .{preds.nameEQ(.{ .string = name })})) orelse return null;
+        defer self.client.projection_state.deinitRow(&row);
+        return try out_allocator.dupe(u8, row.json_blob);
+    }
+
+    /// Persist (insert or update) a projection's JSON blob under `name`.
+    pub fn upsertProjectionBlob(self: *EventStore, name: []const u8, blob: []const u8) !void {
+        const preds = self.client.projection_state.predicates;
+        const matched = try crud.update(self.client.projection_state, .{ .json_blob = blob }, .{preds.nameEQ(.{ .string = name })});
+        if (matched > 0) return;
+        var row = try crud.create(self.client.projection_state, .{
+            .name = name,
+            .json_blob = blob,
+        });
+        defer self.client.projection_state.deinitRow(&row);
     }
 };

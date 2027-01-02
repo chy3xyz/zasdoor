@@ -57,21 +57,20 @@ pub const TenantStore = struct {
     }
 
     pub fn create(self: *TenantStore, name: []const u8, status: []const u8, now: i64) !i64 {
-        var b = try self.client.tenant.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("status", status);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, TenantInfo, &row, self.allocator);
+        var row = try crud.create(self.client.tenant, .{
+            .name = name,
+            .status = status,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.tenant.deinitRow(&row);
         return row.id;
     }
 
     /// zent.crud_helpers.get — 按主键查单行。
     pub fn getById(self: *TenantStore, id: i64) !?TenantRow {
         var entity = (try crud.get(self.client.tenant, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, TenantInfo, &entity, self.allocator);
+        defer self.client.tenant.deinitRow(&entity);
         return try self.dup(entity);
     }
 
@@ -95,20 +94,11 @@ pub const TenantStore = struct {
 
     pub fn update(self: *TenantStore, id: i64, name: []const u8, status: []const u8, now: i64) !bool {
         const preds = self.client.tenant.predicates;
-        var upd = self.client.tenant.Update();
-        defer upd.deinit();
-        try upd.setFields(.{ .name = name, .status = status, .updated_at = now });
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        const affected = try upd.Save();
-        if (affected > 0) return true;
-        if (self.client.tenant.driver.dialect().kind() == .mysql) {
-            // MySQL reports changed rows: distinguish no-op write from missing id.
-            return crud.exists(self.client.tenant, .{preds.idEQ(.{ .int = id })});
-        }
-        return false;
+        return (try crud.update(self.client.tenant, .{ .name = name, .status = status, .updated_at = now }, .{preds.idEQ(.{ .int = id })})) > 0;
     }
+
     /// Total tenant count (dashboard stats).
     pub fn countAll(self: *TenantStore) !i64 {
-        return @intCast(try crud.count(self.client.tenant, .{}));
+        return crud.count(self.client.tenant, .{});
     }
 };

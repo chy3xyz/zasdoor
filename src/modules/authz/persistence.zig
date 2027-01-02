@@ -113,21 +113,20 @@ pub const AuthzStore = struct {
         enabled: bool,
         now: i64,
     ) !i64 {
-        var b = try self.client.policy.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("effect", effect);
-        _ = try b.setFieldValue("subject", subject);
-        _ = try b.setFieldValue("resource", resource);
-        _ = try b.setFieldValue("action", action);
-        _ = try b.setFieldValue("condition", condition);
-        _ = try b.setFieldValue("priority", priority);
-        _ = try b.setFieldValue("enabled", enabled);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, PolicyInfo, &row, self.allocator);
+        var row = try crud.create(self.client.policy, .{
+            .tenant_id = tenant_id,
+            .name = name,
+            .effect = effect,
+            .subject = subject,
+            .resource = resource,
+            .action = action,
+            .condition = condition,
+            .priority = priority,
+            .enabled = enabled,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.policy.deinitRow(&row);
         self.invalidatePolicyCache();
         return row.id;
     }
@@ -161,7 +160,7 @@ pub const AuthzStore = struct {
         if (patch.condition) |v| _ = try u.setFieldValue("condition", v);
         if (patch.priority) |v| _ = try u.setFieldValue("priority", v);
         if (patch.enabled) |v| _ = try u.setFieldValue("enabled", v);
-        _ = try u.setFieldValue("updated_at", now);
+        try u.setFields(.{ .updated_at = now });
         _ = try u.Where(where_preds);
         const affected = try u.Save();
         if (affected == 0) {
@@ -293,8 +292,8 @@ pub const AuthzStore = struct {
             }
         }
         const preds = self.client.policy.predicates;
-        const rows = try crud.all(self.client.policy, .{preds.enabledEQ(.{ .bool = true })});
-        defer zent.crud_helpers.deinitRows(infos, PolicyInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.policy, .{preds.enabledEQ(.{ .bool = true })});
+        defer self.client.policy.deinitRows(&rows);
         const out = try self.collect(rows);
         if (self.cache) |c| {
             if (std.json.Stringify.valueAlloc(self.allocator, out, .{})) |encoded| {
@@ -306,37 +305,31 @@ pub const AuthzStore = struct {
     }
 
     pub fn listPolicies(self: *AuthzStore) ![]PolicyRow {
-        const rows = try crud.all(self.client.policy, .{});
-        defer zent.crud_helpers.deinitRows(infos, PolicyInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.policy, .{});
+        defer self.client.policy.deinitRows(&rows);
         return self.collect(rows);
     }
 
     pub fn listPoliciesForTenant(self: *AuthzStore, tenant_id: i64) ![]PolicyRow {
         const preds = self.client.policy.predicates;
-        const rows = try crud.all(self.client.policy, .{preds.tenant_idEQ(.{ .int = tenant_id })});
-        defer zent.crud_helpers.deinitRows(infos, PolicyInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.policy, .{preds.tenant_idEQ(.{ .int = tenant_id })});
+        defer self.client.policy.deinitRows(&rows);
         return self.collect(rows);
     }
 
     pub fn deletePolicy(self: *AuthzStore, id: i64) !bool {
         const preds = self.client.policy.predicates;
-        var d = self.client.policy.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        const removed = (try d.Exec()) > 0;
+        const removed = (try crud.delete(self.client.policy, .{preds.idEQ(.{ .int = id })})) > 0;
         if (removed) self.invalidatePolicyCache();
         return removed;
     }
 
     pub fn deletePolicyForTenant(self: *AuthzStore, id: i64, tenant_id: i64) !bool {
         const preds = self.client.policy.predicates;
-        var d = self.client.policy.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{
+        const removed = (try crud.delete(self.client.policy, .{
             preds.idEQ(.{ .int = id }),
             preds.tenant_idEQ(.{ .int = tenant_id }),
-        });
-        const removed = (try d.Exec()) > 0;
+        })) > 0;
         if (removed) self.invalidatePolicyCache();
         return removed;
     }
@@ -354,19 +347,18 @@ pub const AuthzStore = struct {
         policy_id: i64,
         now: i64,
     ) !void {
-        var b = try self.client.authz_decision.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("subject_id", subject_id);
-        _ = try b.setFieldValue("resource", resource);
-        _ = try b.setFieldValue("action", action);
-        _ = try b.setFieldValue("decision", decision);
-        _ = try b.setFieldValue("source", source);
-        _ = try b.setFieldValue("policy_id", policy_id);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, DecisionInfo, &row, self.allocator);
+        var row = try crud.create(self.client.authz_decision, .{
+            .tenant_id = tenant_id,
+            .subject_id = subject_id,
+            .resource = resource,
+            .action = action,
+            .decision = decision,
+            .source = source,
+            .policy_id = policy_id,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.authz_decision.deinitRow(&row);
     }
 
     /// Most recent decisions first, capped at the given limit.
@@ -394,10 +386,7 @@ pub const AuthzStore = struct {
             .limit = limit,
         });
         var rows = try q.All();
-        defer {
-            for (rows.items) |*e| zent.codegen.deinitEntity(infos, DecisionInfo, e, self.allocator);
-            rows.deinit();
-        }
+        defer self.client.authz_decision.deinitRows(&rows);
         return self.collectDecisions(rows.items);
     }
 
@@ -427,9 +416,6 @@ pub const AuthzStore = struct {
 
     pub fn purgeDecisionsBefore(self: *AuthzStore, cutoff: i64) !usize {
         const preds = self.client.authz_decision.predicates;
-        var d = self.client.authz_decision.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.created_atLT(.{ .int = cutoff })});
-        return try d.Exec();
+        return try crud.delete(self.client.authz_decision, .{preds.created_atLT(.{ .int = cutoff })});
     }
 };

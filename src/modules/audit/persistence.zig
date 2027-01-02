@@ -104,21 +104,20 @@ pub const AuditStore = struct {
         tenant_id: i64,
         now: i64,
     ) !i64 {
-        var b = try self.client.audit_log.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("actor_user_id", actor_user_id);
-        _ = try b.setFieldValue("actor_name", actor_name);
-        _ = try b.setFieldValue("action", action);
-        _ = try b.setFieldValue("target_type", target_type);
-        _ = try b.setFieldValue("target_id", target_id);
-        _ = try b.setFieldValue("detail", detail);
-        _ = try b.setFieldValue("ip", ip);
-        _ = try b.setFieldValue("success", success);
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, AuditLogInfo, &row, self.allocator);
+        var row = try crud.create(self.client.audit_log, .{
+            .actor_user_id = actor_user_id,
+            .actor_name = actor_name,
+            .action = action,
+            .target_type = target_type,
+            .target_id = target_id,
+            .detail = detail,
+            .ip = ip,
+            .success = success,
+            .tenant_id = tenant_id,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.audit_log.deinitRow(&row);
         return row.id;
     }
 
@@ -126,10 +125,7 @@ pub const AuditStore = struct {
     pub fn purgeOlderThan(self: *AuditStore, now: i64, max_age_seconds: i64) !usize {
         const preds = self.client.audit_log.predicates;
         const cutoff = now - max_age_seconds;
-        var d = self.client.audit_log.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.created_atLT(.{ .int = cutoff })});
-        return try d.Exec();
+        return try crud.delete(self.client.audit_log, .{preds.created_atLT(.{ .int = cutoff })});
     }
 
     /// Keyset (cursor) page over audit_log.id — constant-time pagination for
@@ -183,7 +179,7 @@ pub const AuditStore = struct {
     }
 
     pub fn list(self: *AuditStore, page: usize, page_size: usize, filters: AuditFilters) !AuditListResult {
-        // zent v0.29.7:Where 支持动态 []sql.Predicate — 可选谓词交给 paginatedWithOptions。
+        // 可选谓词走动态 slice；created_at + id 双键排序，q.paged 一次查询出 count 与页数据。
         const preds = self.client.audit_log.predicates;
         var preds_buf: [3]zent.sql.Predicate = undefined;
         var n_preds: usize = 0;
@@ -203,8 +199,12 @@ pub const AuditStore = struct {
                 n_preds += 1;
             }
         }
-        var result = try crud.paginatedWithOptions(self.client.audit_log, preds_buf[0..n_preds], .{ .sort_col = "created_at", .desc = true }, page, page_size);
-        defer result.deinit(infos, AuditLogInfo, self.allocator);
+        var q = self.client.audit_log.Query();
+        defer q.deinit();
+        _ = try q.Where(preds_buf[0..n_preds]);
+        _ = try q.OrderBy(&.{ zent.sql.OrderDesc("created_at"), zent.sql.OrderDesc("id") });
+        var result = try q.paged(page, if (page_size == 0) 10 else page_size);
+        defer result.deinit();
 
         var out = try self.allocator.alloc(AuditRow, result.items.items.len);
         var n: usize = 0;

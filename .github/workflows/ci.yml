@@ -17,7 +17,9 @@ jobs:
         with:
           version: 0.17.1
       - name: Zig format check
-        run: zig fmt --check src/ build.zig
+        run: zig fmt --check src/ build.zig db_link.zig
+      - name: Zig size and fmt lint gates
+        run: zig build lint-size lint-fmt
       - name: Zig build + tests
         run: zig build test --summary all
       - name: Zig build (ReleaseSafe)

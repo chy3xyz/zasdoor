@@ -59,11 +59,13 @@ pub const CacheService = struct {
         return allocator.dupe(u8, raw) catch null;
     }
 
-    /// Read-through: return the cached value or run `loader` (outside the
-    /// lock), store the result and return it.
-    pub fn getOrSet(self: *CacheService, key: []const u8, loader: *const fn (allocator: std.mem.Allocator) anyerror![]const u8) ![]const u8 {
-        if (self.get(key)) |v| return v;
-        const fresh = try loader(self.allocator);
+    /// Read-through returning a caller-owned slice allocated with `allocator`
+    /// (free it with `allocator` on BOTH cache hit and miss). On a miss, runs
+    /// `loader` with `allocator` outside the lock and stores its own copy.
+    pub fn getOrSet(self: *CacheService, allocator: std.mem.Allocator, key: []const u8, loader: *const fn (allocator: std.mem.Allocator) anyerror![]const u8) ![]const u8 {
+        if (self.getCopy(allocator, key)) |v| return v;
+        const fresh = try loader(allocator);
+        errdefer allocator.free(fresh);
         self.set(key, fresh) catch |err| {
             // Read-through semantics: a failed store must not mask the loaded
             // value, but it must leave a trace (the value is still returned).

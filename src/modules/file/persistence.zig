@@ -68,37 +68,36 @@ pub const FileStore = struct {
     }
 
     pub fn create(self: *FileStore, name: []const u8, storage_key: []const u8, mime: []const u8, size_bytes: i64, uploader_id: i64, tenant_id: i64, now: i64) !i64 {
-        var b = try self.client.file.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("storage_key", storage_key);
-        _ = try b.setFieldValue("mime", mime);
-        _ = try b.setFieldValue("size_bytes", size_bytes);
-        _ = try b.setFieldValue("uploader_id", uploader_id);
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, FileInfo, &row, self.allocator);
+        var row = try crud.create(self.client.file, .{
+            .name = name,
+            .storage_key = storage_key,
+            .mime = mime,
+            .size_bytes = size_bytes,
+            .uploader_id = uploader_id,
+            .tenant_id = tenant_id,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.file.deinitRow(&row);
         return row.id;
     }
 
     /// zent.crud_helpers.get — 按主键查单行。
     pub fn getById(self: *FileStore, id: i64) !?FileRow {
         var entity = (try crud.get(self.client.file, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, FileInfo, &entity, self.allocator);
+        defer self.client.file.deinitRow(&entity);
         return try self.dup(entity);
     }
 
     pub fn getByStorageKey(self: *FileStore, storage_key: []const u8) !?FileRow {
         const preds = self.client.file.predicates;
         var entity = (try crud.first(self.client.file, .{preds.storage_keyEQ(.{ .string = storage_key })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, FileInfo, &entity, self.allocator);
+        defer self.client.file.deinitRow(&entity);
         return try self.dup(entity);
     }
 
     pub fn list(self: *FileStore, page: usize, page_size: usize, uploader_id: ?i64, tenant_id: ?i64, sort_col: ?[]const u8, sort_desc: bool) !FileListResult {
-        // zent v0.29.7:Where 支持动态 []sql.Predicate — 可选谓词交给 paginatedWithOptions。
+        // 可选谓词走动态 slice；白名单排序列后追加 id tiebreaker，q.paged 合并 count。
         const preds = self.client.file.predicates;
         var preds_buf: [2]zent.sql.Predicate = undefined;
         var n_preds: usize = 0;
@@ -121,8 +120,16 @@ pub const FileStore = struct {
                 break :blk true;
             break :blk sort_desc;
         } else true;
-        var result = try crud.paginatedWithOptions(self.client.file, preds_buf[0..n_preds], .{ .sort_col = sort_col_name, .desc = sort_desc_b }, page, page_size);
-        defer result.deinit(infos, FileInfo, self.allocator);
+        var q = self.client.file.Query();
+        defer q.deinit();
+        if (n_preds > 0) _ = try q.Where(preds_buf[0..n_preds]);
+        if (sort_desc_b) {
+            _ = try q.OrderBy(&.{ zent.sql.OrderDesc(sort_col_name), zent.sql.OrderDesc("id") });
+        } else {
+            _ = try q.OrderBy(&.{ zent.sql.OrderAsc(sort_col_name), zent.sql.OrderAsc("id") });
+        }
+        var result = try q.paged(page, if (page_size == 0) 10 else page_size);
+        defer result.deinit();
 
         var out = try self.allocator.alloc(FileRow, result.items.items.len);
         var n: usize = 0;
@@ -139,13 +146,11 @@ pub const FileStore = struct {
 
     pub fn delete(self: *FileStore, id: i64) !void {
         const preds = self.client.file.predicates;
-        var d = self.client.file.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.file, .{preds.idEQ(.{ .int = id })});
     }
+
     /// Total file count (dashboard stats).
     pub fn countAll(self: *FileStore) !i64 {
-        return @intCast(try crud.count(self.client.file, .{}));
+        return crud.count(self.client.file, .{});
     }
 };

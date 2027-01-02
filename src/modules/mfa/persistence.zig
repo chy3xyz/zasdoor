@@ -49,38 +49,38 @@ pub const MfaStore = struct {
         const preds = self.client.totp_credential.predicates;
         var existing = try crud.first(self.client.totp_credential, .{preds.user_idEQ(.{ .int = user_id })});
         if (existing) |*e| {
-            defer zent.codegen.deinitEntity(infos, TotpInfo, e, self.allocator);
+            defer self.client.totp_credential.deinitRow(e);
             const id = e.id;
-            var u = self.client.totp_credential.Update();
-            defer u.deinit();
-            try u.setFields(.{ .secret = secret, .enabled = false, .created_at = now, .updated_at = now });
-            _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-            _ = try u.Save();
+            _ = try crud.update(self.client.totp_credential, .{
+                .secret = secret,
+                .enabled = false,
+                .created_at = now,
+                .updated_at = now,
+            }, .{preds.idEQ(.{ .int = id })});
             return;
         }
-        var b = try self.client.totp_credential.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("secret", secret);
-        _ = try b.setFieldValue("enabled", false);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("verified_at", 0);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, TotpInfo, &row, self.allocator);
+        var row = try crud.create(self.client.totp_credential, .{
+            .tenant_id = tenant_id,
+            .user_id = user_id,
+            .secret = secret,
+            .enabled = false,
+            .created_at = now,
+            .verified_at = 0,
+        });
+        defer self.client.totp_credential.deinitRow(&row);
     }
 
     pub fn getTotpSecret(self: *MfaStore, user_id: i64) !?[]const u8 {
         const preds = self.client.totp_credential.predicates;
         var e = (try crud.first(self.client.totp_credential, .{preds.user_idEQ(.{ .int = user_id })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, TotpInfo, &e, self.allocator);
+        defer self.client.totp_credential.deinitRow(&e);
         return try self.allocator.dupe(u8, e.secret);
     }
 
     pub fn getTotpEnabled(self: *MfaStore, user_id: i64) !bool {
         const preds = self.client.totp_credential.predicates;
         var e = (try crud.first(self.client.totp_credential, .{preds.user_idEQ(.{ .int = user_id })})) orelse return false;
-        defer zent.codegen.deinitEntity(infos, TotpInfo, &e, self.allocator);
+        defer self.client.totp_credential.deinitRow(&e);
         return e.enabled;
     }
 
@@ -91,18 +91,14 @@ pub const MfaStore = struct {
         _ = try q.Where(.{preds.user_idEQ(.{ .int = user_id })});
         _ = q.Select(&.{ "secret", "enabled" });
         var e = (try q.First()) orelse return null;
-        defer zent.codegen.deinitEntity(infos, TotpInfo, &e, self.allocator);
+        defer self.client.totp_credential.deinitRow(&e);
         if (!e.enabled) return null;
         return try self.allocator.dupe(u8, e.secret);
     }
 
     pub fn setTotpEnabled(self: *MfaStore, user_id: i64, enabled: bool, now: i64) !void {
         const preds = self.client.totp_credential.predicates;
-        var u = self.client.totp_credential.Update();
-        defer u.deinit();
-        try u.setFields(.{ .enabled = enabled, .verified_at = now, .updated_at = now });
-        _ = try u.Where(.{preds.user_idEQ(.{ .int = user_id })});
-        _ = try u.Save();
+        _ = try crud.update(self.client.totp_credential, .{ .enabled = enabled, .verified_at = now, .updated_at = now }, .{preds.user_idEQ(.{ .int = user_id })});
     }
 
     // ---- Recovery codes ----
@@ -115,14 +111,11 @@ pub const MfaStore = struct {
         defer tx.deinit();
         {
             const preds = tx.client.recovery_code.predicates;
-            var d = tx.client.recovery_code.Delete();
-            defer d.deinit();
-            _ = try d.Where(.{
+            _ = try crud.delete(tx.client.recovery_code, .{
                 preds.tenant_idEQ(.{ .int = tenant_id }),
                 preds.user_idEQ(.{ .int = user_id }),
                 preds.usedEQ(.{ .bool = false }),
             });
-            _ = try d.Exec();
         }
         var inserted: usize = 0;
         if (code_hashes.len > 0) {
@@ -148,37 +141,32 @@ pub const MfaStore = struct {
 
     pub fn consumeRecoveryCode(self: *MfaStore, user_id: i64, code_hash: []const u8, now: i64) !bool {
         const preds = self.client.recovery_code.predicates;
-        var u = self.client.recovery_code.Update();
-        defer u.deinit();
-        try u.setFields(.{ .used = true, .updated_at = now });
-        _ = try u.Where(.{
+        return (try crud.update(self.client.recovery_code, .{ .used = true, .updated_at = now }, .{
             preds.user_idEQ(.{ .int = user_id }),
             preds.code_hashEQ(.{ .string = code_hash }),
             preds.usedEQ(.{ .bool = false }),
-        });
-        return (try u.Save()) > 0;
+        })) > 0;
     }
 
     // ---- Identity providers ----
 
     pub fn createIdp(self: *MfaStore, tenant_id: i64, name: []const u8, provider_type: []const u8, config: []const u8, now: i64) !i64 {
         _ = now;
-        var b = try self.client.identity_provider.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("provider_type", provider_type);
-        _ = try b.setFieldValue("config", config);
-        _ = try b.setFieldValue("enabled", true);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, IdpInfo, &row, self.allocator);
+        var row = try crud.create(self.client.identity_provider, .{
+            .tenant_id = tenant_id,
+            .name = name,
+            .provider_type = provider_type,
+            .config = config,
+            .enabled = true,
+        });
+        defer self.client.identity_provider.deinitRow(&row);
         return row.id;
     }
 
     pub fn listIdps(self: *MfaStore, tenant_id: i64) ![]IdentityProviderRow {
         const preds = self.client.identity_provider.predicates;
-        const rows = try crud.all(self.client.identity_provider, .{preds.tenant_idEQ(.{ .int = tenant_id })});
-        defer zent.crud_helpers.deinitRows(infos, IdpInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.identity_provider, .{preds.tenant_idEQ(.{ .int = tenant_id })});
+        defer self.client.identity_provider.deinitRows(&rows);
         var out = try self.allocator.alloc(IdentityProviderRow, rows.items.len);
         var i: usize = 0;
         errdefer {
@@ -205,13 +193,13 @@ pub const MfaStore = struct {
         _ = try q.Where(.{preds.idEQ(.{ .int = provider_id })});
         _ = q.Select(&.{"config"});
         var e = (try q.First()) orelse return null;
-        defer zent.codegen.deinitEntity(infos, IdpInfo, &e, self.allocator);
+        defer self.client.identity_provider.deinitRow(&e);
         return try self.allocator.dupe(u8, e.config);
     }
 
     pub fn getIdp(self: *MfaStore, provider_id: i64) !?IdentityProviderDetailRow {
         var e = (try crud.get(self.client.identity_provider, provider_id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, IdpInfo, &e, self.allocator);
+        defer self.client.identity_provider.deinitRow(&e);
         const name_dup = try self.allocator.dupe(u8, e.name);
         errdefer self.allocator.free(name_dup);
         const type_dup = try self.allocator.dupe(u8, e.provider_type);
@@ -231,8 +219,8 @@ pub const MfaStore = struct {
         const preds = self.client.identity_provider.predicates;
         const t_q = preds.tenant_idEQ(.{ .int = tenant_id });
         const en_q = preds.enabledEQ(.{ .bool = true });
-        const rows = try crud.all(self.client.identity_provider, .{zent.sql.And(&t_q, &en_q)});
-        defer zent.crud_helpers.deinitRows(infos, IdpInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.identity_provider, .{zent.sql.And(&t_q, &en_q)});
+        defer self.client.identity_provider.deinitRows(&rows);
         var out = try self.allocator.alloc(IdentityProviderRow, rows.items.len);
         var i: usize = 0;
         errdefer {
@@ -268,7 +256,7 @@ pub const MfaStore = struct {
         if (provider_type) |v| _ = try u.set("provider_type", .{ .string = v });
         if (config) |v| _ = try u.set("config", .{ .string = v });
         if (enabled) |v| _ = try u.setFieldValue("enabled", v);
-        _ = try u.setFieldValue("updated_at", now);
+        try u.setFields(.{ .updated_at = now });
         const id_q = preds.idEQ(.{ .int = id });
         const t_q = preds.tenant_idEQ(.{ .int = tenant_id });
         _ = try u.Where(.{zent.sql.And(&id_q, &t_q)});
@@ -277,12 +265,9 @@ pub const MfaStore = struct {
 
     pub fn deleteIdp(self: *MfaStore, id: i64, tenant_id: i64) !bool {
         const preds = self.client.identity_provider.predicates;
-        var d = self.client.identity_provider.Delete();
-        defer d.deinit();
         const id_q = preds.idEQ(.{ .int = id });
         const t_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        _ = try d.Where(.{zent.sql.And(&id_q, &t_q)});
-        return (try d.Exec()) > 0;
+        return (try crud.delete(self.client.identity_provider, .{zent.sql.And(&id_q, &t_q)})) > 0;
     }
 
     // ---- Federated identity links ----
@@ -296,17 +281,16 @@ pub const MfaStore = struct {
         email: []const u8,
         now: i64,
     ) !i64 {
-        var b = try self.client.identity_link.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("provider_id", provider_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("subject", subject);
-        _ = try b.setFieldValue("email", email);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, LinkInfo, &row, self.allocator);
+        var row = try crud.create(self.client.identity_link, .{
+            .tenant_id = tenant_id,
+            .provider_id = provider_id,
+            .user_id = user_id,
+            .subject = subject,
+            .email = email,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.identity_link.deinitRow(&row);
         return row.id;
     }
 
@@ -317,7 +301,7 @@ pub const MfaStore = struct {
             preds.provider_idEQ(.{ .int = provider_id }),
             preds.subjectEQ(.{ .string = subject }),
         })) orelse return null;
-        defer zent.codegen.deinitEntity(infos, LinkInfo, &e, self.allocator);
+        defer self.client.identity_link.deinitRow(&e);
         const subject_dup = try self.allocator.dupe(u8, e.subject);
         errdefer self.allocator.free(subject_dup);
         const email_dup = try self.allocator.dupe(u8, e.email);
@@ -333,8 +317,8 @@ pub const MfaStore = struct {
     /// All federated identities bound to a local user.
     pub fn listIdentityLinksByUser(self: *MfaStore, user_id: i64) ![]IdentityLinkRow {
         const preds = self.client.identity_link.predicates;
-        const rows = try crud.all(self.client.identity_link, .{preds.user_idEQ(.{ .int = user_id })});
-        defer zent.crud_helpers.deinitRows(infos, LinkInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.identity_link, .{preds.user_idEQ(.{ .int = user_id })});
+        defer self.client.identity_link.deinitRows(&rows);
         var out = try self.allocator.alloc(IdentityLinkRow, rows.items.len);
         var i: usize = 0;
         errdefer {
@@ -365,25 +349,24 @@ pub const MfaStore = struct {
         expires_at: i64,
         now: i64,
     ) !i64 {
-        var b = try self.client.federated_state.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("provider_id", provider_id);
-        _ = try b.setFieldValue("state", state);
-        _ = try b.setFieldValue("redirect_to", redirect_to);
-        _ = try b.setFieldValue("expires_at", expires_at);
-        _ = try b.setFieldValue("used", false);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, StateInfo, &row, self.allocator);
+        var row = try crud.create(self.client.federated_state, .{
+            .tenant_id = tenant_id,
+            .provider_id = provider_id,
+            .state = state,
+            .redirect_to = redirect_to,
+            .expires_at = expires_at,
+            .used = false,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.federated_state.deinitRow(&row);
         return row.id;
     }
 
     pub fn findFederatedState(self: *MfaStore, state: []const u8) !?FederatedStateRow {
         const preds = self.client.federated_state.predicates;
         var e = (try crud.first(self.client.federated_state, .{preds.stateEQ(.{ .string = state })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, StateInfo, &e, self.allocator);
+        defer self.client.federated_state.deinitRow(&e);
         const state_dup = try self.allocator.dupe(u8, e.state);
         errdefer self.allocator.free(state_dup);
         const redirect_dup = try self.allocator.dupe(u8, e.redirect_to);
@@ -401,23 +384,16 @@ pub const MfaStore = struct {
     /// CAS-consume a federated state. Returns false when already used.
     pub fn markFederatedStateUsed(self: *MfaStore, id: i64, now: i64) !bool {
         const preds = self.client.federated_state.predicates;
-        var u = self.client.federated_state.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("used", true);
-        _ = try u.setFieldValue("updated_at", now);
-        const id_q = preds.idEQ(.{ .int = id });
-        const unused = preds.usedEQ(.{ .bool = false });
-        _ = try u.Where(.{zent.sql.And(&id_q, &unused)});
-        return (try u.Save()) > 0;
+        return (try crud.update(self.client.federated_state, .{ .used = true, .updated_at = now }, .{
+            preds.idEQ(.{ .int = id }),
+            preds.usedEQ(.{ .bool = false }),
+        })) > 0;
     }
 
     /// Housekeeping: drop states that expired before `now`.
     pub fn deleteExpiredFederatedStates(self: *MfaStore, now: i64) !void {
         const preds = self.client.federated_state.predicates;
-        var d = self.client.federated_state.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.expires_atLT(.{ .int = now })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.federated_state, .{preds.expires_atLT(.{ .int = now })});
     }
 
     // ---- MFA policy ----
@@ -426,7 +402,7 @@ pub const MfaStore = struct {
         const preds = self.client.mfa_policy.predicates;
         var e = (try crud.first(self.client.mfa_policy, .{preds.tenant_idEQ(.{ .int = tenant_id })})) orelse
             return .{ .tenant_id = tenant_id, .require_mfa = false, .allow_recovery_codes = true, .allow_totp = true };
-        defer zent.codegen.deinitEntity(infos, PolicyInfo, &e, self.allocator);
+        defer self.client.mfa_policy.deinitRow(&e);
         return .{
             .tenant_id = e.tenant_id,
             .require_mfa = e.require_mfa,
@@ -439,28 +415,23 @@ pub const MfaStore = struct {
         const preds = self.client.mfa_policy.predicates;
         var existing = try crud.first(self.client.mfa_policy, .{preds.tenant_idEQ(.{ .int = tenant_id })});
         if (existing) |*e| {
-            defer zent.codegen.deinitEntity(infos, PolicyInfo, e, self.allocator);
+            defer self.client.mfa_policy.deinitRow(e);
             const id = e.id;
-            var u = self.client.mfa_policy.Update();
-            defer u.deinit();
-            try u.setFields(.{
+            _ = try crud.update(self.client.mfa_policy, .{
                 .require_mfa = require_mfa,
                 .allow_recovery_codes = allow_recovery_codes,
                 .allow_totp = allow_totp,
                 .updated_at = now,
-            });
-            _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-            _ = try u.Save();
+            }, .{preds.idEQ(.{ .int = id })});
             return;
         }
-        var b = try self.client.mfa_policy.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("require_mfa", require_mfa);
-        _ = try b.setFieldValue("allow_recovery_codes", allow_recovery_codes);
-        _ = try b.setFieldValue("allow_totp", allow_totp);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, PolicyInfo, &row, self.allocator);
+        var row = try crud.create(self.client.mfa_policy, .{
+            .tenant_id = tenant_id,
+            .require_mfa = require_mfa,
+            .allow_recovery_codes = allow_recovery_codes,
+            .allow_totp = allow_totp,
+        });
+        defer self.client.mfa_policy.deinitRow(&row);
     }
 
     // ---- WebAuthn credentials ----
@@ -490,28 +461,27 @@ pub const MfaStore = struct {
         aaguid: []const u8,
         now: i64,
     ) !i64 {
-        var b = try self.client.webauthn_credential.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("credential_id", credential_id);
-        _ = try b.setFieldValue("public_key", public_key);
-        _ = try b.setFieldValue("sign_count", 0);
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("transports", transports);
-        _ = try b.setFieldValue("aaguid", aaguid);
-        _ = try b.setFieldValue("last_used_at", 0);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, WebauthnCredentialInfo, &row, self.allocator);
+        var row = try crud.create(self.client.webauthn_credential, .{
+            .tenant_id = tenant_id,
+            .user_id = user_id,
+            .credential_id = credential_id,
+            .public_key = public_key,
+            .sign_count = 0,
+            .name = name,
+            .transports = transports,
+            .aaguid = aaguid,
+            .last_used_at = 0,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.webauthn_credential.deinitRow(&row);
         return row.id;
     }
 
     pub fn listWebauthnCredentials(self: *MfaStore, user_id: i64) ![]WebauthnCredentialRow {
         const preds = self.client.webauthn_credential.predicates;
-        const rows = try crud.all(self.client.webauthn_credential, .{preds.user_idEQ(.{ .int = user_id })});
-        defer zent.crud_helpers.deinitRows(infos, WebauthnCredentialInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.webauthn_credential, .{preds.user_idEQ(.{ .int = user_id })});
+        defer self.client.webauthn_credential.deinitRows(&rows);
         var out = try self.allocator.alloc(WebauthnCredentialRow, rows.items.len);
         var i: usize = 0;
         errdefer {
@@ -528,28 +498,25 @@ pub const MfaStore = struct {
     pub fn getWebauthnCredentialByCredentialId(self: *MfaStore, credential_id: []const u8) !?WebauthnCredentialRow {
         const preds = self.client.webauthn_credential.predicates;
         var e = (try crud.first(self.client.webauthn_credential, .{preds.credential_idEQ(.{ .string = credential_id })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, WebauthnCredentialInfo, &e, self.allocator);
+        defer self.client.webauthn_credential.deinitRow(&e);
         return try self.dupWebauthnCredential(e);
     }
 
     pub fn updateWebauthnSignCount(self: *MfaStore, id: i64, sign_count: i64, now: i64) !void {
         const preds = self.client.webauthn_credential.predicates;
-        var u = self.client.webauthn_credential.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("sign_count", sign_count);
-        _ = try u.setFieldValue("last_used_at", now);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        _ = try crud.update(self.client.webauthn_credential, .{
+            .sign_count = sign_count,
+            .last_used_at = now,
+            .updated_at = now,
+        }, .{preds.idEQ(.{ .int = id })});
     }
 
     pub fn deleteWebauthnCredential(self: *MfaStore, id: i64, user_id: i64) !bool {
         const preds = self.client.webauthn_credential.predicates;
-        var d = self.client.webauthn_credential.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try d.Where(.{preds.user_idEQ(.{ .int = user_id })});
-        return (try d.Exec()) > 0;
+        return (try crud.delete(self.client.webauthn_credential, .{
+            preds.idEQ(.{ .int = id }),
+            preds.user_idEQ(.{ .int = user_id }),
+        })) > 0;
     }
 
     // ---- WebAuthn challenges ----
@@ -564,19 +531,18 @@ pub const MfaStore = struct {
         expires_at: i64,
         now: i64,
     ) !void {
-        var b = try self.client.webauthn_challenge.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("challenge", challenge);
-        _ = try b.setFieldValue("kind", kind);
-        _ = try b.setFieldValue("login_email", login_email);
-        _ = try b.setFieldValue("expires_at", expires_at);
-        _ = try b.setFieldValue("used", false);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, WebauthnChallengeInfo, &row, self.allocator);
+        var row = try crud.create(self.client.webauthn_challenge, .{
+            .tenant_id = tenant_id,
+            .user_id = user_id,
+            .challenge = challenge,
+            .kind = kind,
+            .login_email = login_email,
+            .expires_at = expires_at,
+            .used = false,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.webauthn_challenge.deinitRow(&row);
     }
 
     /// Fetch and consume a challenge exactly once. Null when unknown, used,
@@ -584,13 +550,12 @@ pub const MfaStore = struct {
     pub fn consumeWebauthnChallenge(self: *MfaStore, challenge: []const u8, kind: []const u8, now: i64) !?WebauthnChallengeRow {
         const preds = self.client.webauthn_challenge.predicates;
         var e = (try crud.first(self.client.webauthn_challenge, .{preds.challengeEQ(.{ .string = challenge })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, WebauthnChallengeInfo, &e, self.allocator);
+        defer self.client.webauthn_challenge.deinitRow(&e);
         if (e.used or e.expires_at < now or !std.mem.eql(u8, e.kind, kind)) return null;
-        var u = self.client.webauthn_challenge.Update();
-        defer u.deinit();
-        try u.setFields(.{ .used = true, .updated_at = now });
-        _ = try u.Where(.{ preds.idEQ(.{ .int = e.id }), preds.usedEQ(.{ .bool = false }) });
-        if ((try u.Save()) == 0) return null;
+        if ((try crud.update(self.client.webauthn_challenge, .{ .used = true, .updated_at = now }, .{
+            preds.idEQ(.{ .int = e.id }),
+            preds.usedEQ(.{ .bool = false }),
+        })) == 0) return null;
         return .{
             .id = e.id,
             .user_id = e.user_id,
@@ -603,10 +568,7 @@ pub const MfaStore = struct {
 
     pub fn purgeExpiredWebauthnChallenges(self: *MfaStore, now: i64) !usize {
         const preds = self.client.webauthn_challenge.predicates;
-        var d = self.client.webauthn_challenge.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.expires_atLT(.{ .int = now })});
-        return try d.Exec();
+        return try crud.delete(self.client.webauthn_challenge, .{preds.expires_atLT(.{ .int = now })});
     }
 };
 

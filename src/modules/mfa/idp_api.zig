@@ -95,7 +95,7 @@ pub fn IdpApi(comptime Service: type, comptime UserService: type) type {
 
         fn listPublic(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            const tenant_id: i64 = if (ctx.queryParam("tenant_id")) |raw|
+            const tenant_id: i64 = if (ctx.queryParam("tenant_id")) |raw| // harden: ignore tenant-from-query — 公开登录页 SSO 发现接口,PublicIdpDto 只含 id/name/type 不含敏感配置
                 std.fmt.parseInt(i64, raw, 10) catch self.default_tenant_id
             else
                 self.default_tenant_id;

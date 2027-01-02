@@ -310,40 +310,39 @@ pub const AiStore = struct {
     // ── Providers ──
 
     pub fn createProvider(self: *AiStore, name: []const u8, endpoint: []const u8, api_keys_encrypted: []const u8, models: []const u8, fallback_providers: []const u8, enabled: bool, now: i64) !i64 {
-        var b = try self.client.ai_provider.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("endpoint", endpoint);
-        _ = try b.setFieldValue("api_keys_encrypted", api_keys_encrypted);
-        _ = try b.setFieldValue("models", models);
-        _ = try b.setFieldValue("fallback_providers", fallback_providers);
-        _ = try b.setFieldValue("enabled", enabled);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, ProviderInfo, &row, self.allocator);
+        var row = try crud.create(self.client.ai_provider, .{
+            .name = name,
+            .endpoint = endpoint,
+            .api_keys_encrypted = api_keys_encrypted,
+            .models = models,
+            .fallback_providers = fallback_providers,
+            .enabled = enabled,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.ai_provider.deinitRow(&row);
         return row.id;
     }
 
     pub fn updateProvider(self: *AiStore, id: i64, name: []const u8, endpoint: []const u8, api_keys_encrypted: []const u8, models: []const u8, fallback_providers: []const u8, enabled: bool, now: i64) !void {
         const preds = self.client.ai_provider.predicates;
-        var upd = self.client.ai_provider.Update();
-        defer upd.deinit();
-        _ = try upd.setFieldValue("name", name);
-        _ = try upd.setFieldValue("endpoint", endpoint);
-        _ = try upd.setFieldValue("api_keys_encrypted", api_keys_encrypted);
-        _ = try upd.setFieldValue("models", models);
-        _ = try upd.setFieldValue("fallback_providers", fallback_providers);
-        _ = try upd.setFieldValue("enabled", enabled);
-        _ = try upd.setFieldValue("updated_at", now);
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Save();
+        _ = try crud.update(self.client.ai_provider, .{
+            .name = name,
+            .endpoint = endpoint,
+            .api_keys_encrypted = api_keys_encrypted,
+            .models = models,
+            .fallback_providers = fallback_providers,
+            .enabled = enabled,
+            .updated_at = now,
+        }, .{preds.idEQ(.{ .int = id })});
     }
 
     pub fn listProviders(self: *AiStore, page: usize, page_size: usize) !ProviderListResult {
-        // zent v0.29.6 paginatedWithOptions — 分页 + 排序列白名单校验。
-        var result = try crud.paginatedWithOptions(self.client.ai_provider, .{}, .{ .sort_col = "name" }, page, page_size);
-        defer result.deinit(infos, ProviderInfo, self.allocator);
+        var q = self.client.ai_provider.Query();
+        defer q.deinit();
+        _ = try q.OrderBy(&.{ zent.sql.OrderAsc("name"), zent.sql.OrderAsc("id") });
+        var result = try q.paged(page, if (page_size == 0) 10 else page_size);
+        defer result.deinit();
         var out = try self.allocator.alloc(ProviderRow, result.items.items.len);
         var n: usize = 0;
         errdefer {
@@ -366,51 +365,51 @@ pub const AiStore = struct {
         _ = try q.Where(.{preds.enabledEQ(.{ .bool = true })});
         _ = try q.OrderBy(&[_]zent.sql.Order{.{ .column = .{ .name = "name", .desc = false } }});
         var e = (try q.First()) orelse return null;
-        defer zent.codegen.deinitEntity(infos, ProviderInfo, &e, self.allocator);
+        defer self.client.ai_provider.deinitRow(&e);
         return try self.dupProvider(e);
     }
 
     /// zent.crud_helpers.get — 按主键查单行。
     pub fn getProvider(self: *AiStore, id: i64) !?ProviderRow {
         var entity = (try crud.get(self.client.ai_provider, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, ProviderInfo, &entity, self.allocator);
+        defer self.client.ai_provider.deinitRow(&entity);
         return try self.dupProvider(entity);
     }
 
     pub fn getProviderByName(self: *AiStore, name: []const u8) !?ProviderRow {
         const preds = self.client.ai_provider.predicates;
         var entity = (try crud.first(self.client.ai_provider, .{preds.nameEQ(.{ .string = name })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, ProviderInfo, &entity, self.allocator);
+        defer self.client.ai_provider.deinitRow(&entity);
         return try self.dupProvider(entity);
     }
 
     pub fn deleteProvider(self: *AiStore, id: i64) !void {
         const preds = self.client.ai_provider.predicates;
-        var d = self.client.ai_provider.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.ai_provider, .{preds.idEQ(.{ .int = id })});
     }
 
     // ── Sessions ──
 
     pub fn createSession(self: *AiStore, user_id: i64, tenant_id: i64, title: []const u8, now: i64) !i64 {
-        var b = try self.client.ai_session.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("title", title);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, SessionInfo, &row, self.allocator);
+        var row = try crud.create(self.client.ai_session, .{
+            .user_id = user_id,
+            .tenant_id = tenant_id,
+            .title = title,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.ai_session.deinitRow(&row);
         return row.id;
     }
 
     pub fn listSessions(self: *AiStore, user_id: i64, page: usize, page_size: usize) !SessionListResult {
         const preds = self.client.ai_session.predicates;
-        var result = try crud.paginatedWithOptions(self.client.ai_session, .{preds.user_idEQ(.{ .int = user_id })}, .{ .sort_col = "updated_at", .desc = true }, page, page_size);
-        defer result.deinit(infos, SessionInfo, self.allocator);
+        var q = self.client.ai_session.Query();
+        defer q.deinit();
+        _ = try q.Where(.{preds.user_idEQ(.{ .int = user_id })});
+        _ = try q.OrderBy(&.{ zent.sql.OrderDesc("updated_at"), zent.sql.OrderDesc("id") });
+        var result = try q.paged(page, if (page_size == 0) 10 else page_size);
+        defer result.deinit();
         var out = try self.allocator.alloc(SessionRow, result.items.items.len);
         var n: usize = 0;
         errdefer {
@@ -430,17 +429,13 @@ pub const AiStore = struct {
             preds.idEQ(.{ .int = id }),
             preds.user_idEQ(.{ .int = user_id }),
         })) orelse return null;
-        defer zent.codegen.deinitEntity(infos, SessionInfo, &e, self.allocator);
+        defer self.client.ai_session.deinitRow(&e);
         return try self.dupSession(e);
     }
 
     pub fn touchSession(self: *AiStore, id: i64, now: i64) !void {
         const preds = self.client.ai_session.predicates;
-        var upd = self.client.ai_session.Update();
-        defer upd.deinit();
-        _ = try upd.setFieldValue("updated_at", now);
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Save();
+        _ = try crud.update(self.client.ai_session, .{ .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 
     pub fn deleteSession(self: *AiStore, id: i64, user_id: i64) !bool {
@@ -451,18 +446,14 @@ pub const AiStore = struct {
         defer tx.deinit();
         {
             const preds = tx.client.ai_session.predicates;
-            var d = tx.client.ai_session.Delete();
-            defer d.deinit();
-            _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-            _ = try d.Where(.{preds.user_idEQ(.{ .int = user_id })});
-            const removed = try d.Exec();
+            const removed = try crud.delete(tx.client.ai_session, .{
+                preds.idEQ(.{ .int = id }),
+                preds.user_idEQ(.{ .int = user_id }),
+            });
             if (removed == 0) return false; // defer tx.deinit() → ROLLBACK
 
             const mpreds = tx.client.ai_message.predicates;
-            var dm = tx.client.ai_message.Delete();
-            defer dm.deinit();
-            _ = try dm.Where(.{mpreds.session_idEQ(.{ .int = id })});
-            _ = try dm.Exec();
+            _ = try crud.delete(tx.client.ai_message, .{mpreds.session_idEQ(.{ .int = id })});
         }
         try tx.commit();
         return true;
@@ -471,15 +462,14 @@ pub const AiStore = struct {
     // ── Messages ──
 
     pub fn addMessage(self: *AiStore, session_id: i64, role: []const u8, content: []const u8, reasoning: []const u8, now: i64) !i64 {
-        var b = try self.client.ai_message.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("session_id", session_id);
-        _ = try b.setFieldValue("role", role);
-        _ = try b.setFieldValue("content", content);
-        _ = try b.setFieldValue("reasoning_content", reasoning);
-        _ = try b.setFieldValue("created_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, MessageInfo, &row, self.allocator);
+        var row = try crud.create(self.client.ai_message, .{
+            .session_id = session_id,
+            .role = role,
+            .content = content,
+            .reasoning_content = reasoning,
+            .created_at = now,
+        });
+        defer self.client.ai_message.deinitRow(&row);
         return row.id;
     }
 
@@ -488,7 +478,7 @@ pub const AiStore = struct {
         var q = self.client.ai_message.Query();
         defer q.deinit();
         _ = try q.Where(.{preds.session_idEQ(.{ .int = session_id })});
-        _ = try q.OrderBy(&[_]zent.sql.Order{.{ .column = .{ .name = "created_at", .desc = false } }});
+        _ = try q.OrderBy(&.{ zent.sql.OrderAsc("created_at"), zent.sql.OrderAsc("id") });
         var paged = try q.paged(1, 500);
         defer paged.deinit();
         var out = try self.allocator.alloc(MessageRow, paged.items.items.len);
@@ -507,23 +497,22 @@ pub const AiStore = struct {
     // ── Approvals ──
 
     pub fn createApproval(self: *AiStore, session_id: i64, requested_by: i64, skill_name: []const u8, args: []const u8, now: i64) !i64 {
-        var b = try self.client.ai_approval.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("session_id", session_id);
-        _ = try b.setFieldValue("requested_by", requested_by);
-        _ = try b.setFieldValue("skill_name", skill_name);
-        _ = try b.setFieldValue("args", args);
-        _ = try b.setFieldValue("status", "pending");
-        _ = try b.setFieldValue("approved_by", 0);
-        _ = try b.setFieldValue("approved_at", 0);
-        _ = try b.setFieldValue("created_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, ApprovalInfo, &row, self.allocator);
+        var row = try crud.create(self.client.ai_approval, .{
+            .session_id = session_id,
+            .requested_by = requested_by,
+            .skill_name = skill_name,
+            .args = args,
+            .status = "pending",
+            .approved_by = 0,
+            .approved_at = 0,
+            .created_at = now,
+        });
+        defer self.client.ai_approval.deinitRow(&row);
         return row.id;
     }
 
     pub fn listApprovals(self: *AiStore, status: ?[]const u8, page: usize, page_size: usize) !ApprovalListResult {
-        // zent v0.29.7:Where 支持动态 []sql.Predicate — 可选谓词交给 paginatedWithOptions。
+        // 可选谓词走动态 slice；排序以 id 作唯一 tiebreaker 后用 q.paged 合并 count。
         var preds_buf: [1]zent.sql.Predicate = undefined;
         var n_preds: usize = 0;
         if (status) |s| {
@@ -532,8 +521,12 @@ pub const AiStore = struct {
                 n_preds += 1;
             }
         }
-        var result = try crud.paginatedWithOptions(self.client.ai_approval, preds_buf[0..n_preds], .{ .sort_col = "created_at", .desc = true }, page, page_size);
-        defer result.deinit(infos, ApprovalInfo, self.allocator);
+        var q = self.client.ai_approval.Query();
+        defer q.deinit();
+        if (n_preds > 0) _ = try q.Where(preds_buf[0..n_preds]);
+        _ = try q.OrderBy(&.{ zent.sql.OrderDesc("created_at"), zent.sql.OrderDesc("id") });
+        var result = try q.paged(page, if (page_size == 0) 10 else page_size);
+        defer result.deinit();
         var out = try self.allocator.alloc(ApprovalRow, result.items.items.len);
         var n: usize = 0;
         errdefer {
@@ -550,21 +543,21 @@ pub const AiStore = struct {
     pub fn getApproval(self: *AiStore, id: i64) !?ApprovalRow {
         const preds = self.client.ai_approval.predicates;
         var e = (try crud.first(self.client.ai_approval, .{preds.idEQ(.{ .int = id })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, ApprovalInfo, &e, self.allocator);
+        defer self.client.ai_approval.deinitRow(&e);
         return try self.dupApproval(e);
     }
 
     /// 乐观锁:仅当仍为 pending 时更新,返回受影响行数(0 = 已被并发处理)。
     pub fn resolveApproval(self: *AiStore, id: i64, status: []const u8, approved_by: i64, now: i64) !usize {
         const preds = self.client.ai_approval.predicates;
-        var upd = self.client.ai_approval.Update();
-        defer upd.deinit();
-        _ = try upd.setFieldValue("status", status);
-        _ = try upd.setFieldValue("approved_by", approved_by);
-        _ = try upd.setFieldValue("approved_at", now);
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Where(.{preds.statusEQ(.{ .string = "pending" })});
-        return try upd.Save();
+        return try crud.update(self.client.ai_approval, .{
+            .status = status,
+            .approved_by = approved_by,
+            .approved_at = now,
+        }, .{
+            preds.idEQ(.{ .int = id }),
+            preds.statusEQ(.{ .string = "pending" }),
+        });
     }
 
     /// Atomically transition `ai_approval` to approved and insert its notification
@@ -574,28 +567,26 @@ pub const AiStore = struct {
         defer tx.deinit();
         {
             const preds = tx.client.ai_approval.predicates;
-            var upd = tx.client.ai_approval.Update();
-            defer upd.deinit();
-            _ = try upd.setFieldValue("status", "approved");
-            _ = try upd.setFieldValue("approved_by", approved_by);
-            _ = try upd.setFieldValue("approved_at", now);
-            _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-            _ = try upd.Where(.{preds.statusEQ(.{ .string = "pending" })});
-            const affected = try upd.Save();
+            const affected = try crud.update(tx.client.ai_approval, .{
+                .status = "approved",
+                .approved_by = approved_by,
+                .approved_at = now,
+            }, .{
+                preds.idEQ(.{ .int = id }),
+                preds.statusEQ(.{ .string = "pending" }),
+            });
             if (affected == 0) return 0;
         }
-        const NotifInfo = comptime @TypeOf(tx.client.notification).entity_info;
-        var b = try tx.client.notification.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("user_id", n.user_id);
-        _ = try b.setFieldValue("title", n.title);
-        _ = try b.setFieldValue("body", n.body);
-        _ = try b.setFieldValue("read", false);
-        _ = try b.setFieldValue("kind", n.kind);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var nrow = try b.Save();
-        defer zent.codegen.deinitEntity(schema.infos, NotifInfo, &nrow, self.allocator);
+        var nrow = try crud.create(tx.client.notification, .{
+            .user_id = n.user_id,
+            .title = n.title,
+            .body = n.body,
+            .read = false,
+            .kind = n.kind,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer tx.client.notification.deinitRow(&nrow);
         try tx.commit();
         return 1;
     }
@@ -603,37 +594,40 @@ pub const AiStore = struct {
     // ── Runs (audit / metrics / quota) ──
 
     pub fn createRun(self: *AiStore, session_id: i64, user_id: i64, tenant_id: i64, kind: []const u8, prompt: []const u8, model_name: []const u8, tokens_in: i64, tokens_out: i64, steps: i64, tool_calls: i64, tool_errors: i64, status: []const u8, err: []const u8, now: i64) !i64 {
-        var b = try self.client.ai_run.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("session_id", session_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("kind", kind);
-        _ = try b.setFieldValue("prompt", prompt);
-        _ = try b.setFieldValue("model", model_name);
-        _ = try b.setFieldValue("tokens_in", tokens_in);
-        _ = try b.setFieldValue("tokens_out", tokens_out);
-        _ = try b.setFieldValue("steps", steps);
-        _ = try b.setFieldValue("tool_calls", tool_calls);
-        _ = try b.setFieldValue("tool_errors", tool_errors);
-        _ = try b.setFieldValue("status", status);
-        _ = try b.setFieldValue("err_msg", err);
-        _ = try b.setFieldValue("created_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, RunInfo, &row, self.allocator);
+        var row = try crud.create(self.client.ai_run, .{
+            .session_id = session_id,
+            .user_id = user_id,
+            .tenant_id = tenant_id,
+            .kind = kind,
+            .prompt = prompt,
+            .model = model_name,
+            .tokens_in = tokens_in,
+            .tokens_out = tokens_out,
+            .steps = steps,
+            .tool_calls = tool_calls,
+            .tool_errors = tool_errors,
+            .status = status,
+            .err_msg = err,
+            .created_at = now,
+        });
+        defer self.client.ai_run.deinitRow(&row);
         return row.id;
     }
 
     pub fn listRuns(self: *AiStore, user_id: ?i64, page: usize, page_size: usize) !RunListResult {
-        // zent v0.29.7:Where 支持动态 []sql.Predicate — 可选谓词交给 paginatedWithOptions。
+        // 可选谓词走动态 slice；排序以 id 作唯一 tiebreaker 后用 q.paged 合并 count。
         var preds_buf: [1]zent.sql.Predicate = undefined;
         var n_preds: usize = 0;
         if (user_id) |uid| {
             preds_buf[n_preds] = self.client.ai_run.predicates.user_idEQ(.{ .int = uid });
             n_preds += 1;
         }
-        var result = try crud.paginatedWithOptions(self.client.ai_run, preds_buf[0..n_preds], .{ .sort_col = "created_at", .desc = true }, page, page_size);
-        defer result.deinit(infos, RunInfo, self.allocator);
+        var q = self.client.ai_run.Query();
+        defer q.deinit();
+        if (n_preds > 0) _ = try q.Where(preds_buf[0..n_preds]);
+        _ = try q.OrderBy(&.{ zent.sql.OrderDesc("created_at"), zent.sql.OrderDesc("id") });
+        var result = try q.paged(page, if (page_size == 0) 10 else page_size);
+        defer result.deinit();
         var out = try self.allocator.alloc(RunRow, result.items.items.len);
         var n: usize = 0;
         errdefer {
@@ -695,8 +689,10 @@ pub const AiStore = struct {
         const preds = self.client.ai_run.predicates;
         var q = self.client.ai_run.Query();
         defer q.deinit();
-        _ = try q.Where(.{preds.user_idEQ(.{ .int = user_id })});
-        _ = try q.Where(.{preds.created_atGTE(.{ .int = since })});
+        _ = try q.Where(.{
+            preds.user_idEQ(.{ .int = user_id }),
+            preds.created_atGTE(.{ .int = since }),
+        });
         return .{
             .tokens_in = @intFromFloat(try q.SumOrZero("tokens_in")),
             .tokens_out = @intFromFloat(try q.SumOrZero("tokens_out")),

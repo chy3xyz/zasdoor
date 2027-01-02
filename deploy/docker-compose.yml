@@ -1,7 +1,7 @@
 # Zasdoor — single-binary IAM with SQLite (scale up by setting ZASDOOR_DB_DRIVER=postgres).
 services:
   zasdoor:
-    image: chy3xyz/zasdoor:0.5.2
+    image: chy3xyz/zasdoor:0.5.3
     container_name: zasdoor
     restart: unless-stopped
     ports:

@@ -322,17 +322,16 @@ pub const IamStore = struct {
     }
 
     pub fn createOrganization(self: *IamStore, tenant_id: i64, name: []const u8, description: []const u8, domain: []const u8, now: i64) !i64 {
-        var b = try self.client.organization.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("description", description);
-        _ = try b.setFieldValue("domain", domain);
-        _ = try b.setFieldValue("active", true);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, OrganizationInfo, &row, self.allocator);
+        var row = try crud.create(self.client.organization, .{
+            .tenant_id = tenant_id,
+            .name = name,
+            .description = description,
+            .domain = domain,
+            .active = true,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.organization.deinitRow(&row);
         return row.id;
     }
 
@@ -340,10 +339,8 @@ pub const IamStore = struct {
     /// from a missing row (no cross-tenant IDOR).
     pub fn getOrganizationForTenant(self: *IamStore, id: i64, tenant_id: i64) !?OrganizationRow {
         const preds = self.client.organization.predicates;
-        const id_q = preds.idEQ(.{ .int = id });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var e = (try crud.first(self.client.organization, .{zent.sql.And(&id_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, OrganizationInfo, &e, self.allocator);
+        var e = (try crud.first(self.client.organization, .{ preds.idEQ(.{ .int = id }), preds.tenant_idEQ(.{ .int = tenant_id }) })) orelse return null;
+        defer self.client.organization.deinitRow(&e);
         return try self.dupOrg(e);
     }
 
@@ -351,7 +348,7 @@ pub const IamStore = struct {
     /// knows the tenant; without a scope this returns the first matching row.
     pub fn getOrganization(self: *IamStore, id: i64) !?OrganizationRow {
         var e = (try crud.get(self.client.organization, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, OrganizationInfo, &e, self.allocator);
+        defer self.client.organization.deinitRow(&e);
         return try self.dupOrg(e);
     }
 
@@ -380,10 +377,7 @@ pub const IamStore = struct {
 
     pub fn deleteOrganization(self: *IamStore, id: i64) !void {
         const preds = self.client.organization.predicates;
-        var d = self.client.organization.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.organization, .{preds.idEQ(.{ .int = id })});
     }
 
     // ── Project ──────────────────────────────────────────────
@@ -402,32 +396,29 @@ pub const IamStore = struct {
     }
 
     pub fn createProject(self: *IamStore, tenant_id: i64, org_id: i64, name: []const u8, description: []const u8, now: i64) !i64 {
-        var b = try self.client.project.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("org_id", org_id);
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("description", description);
-        _ = try b.setFieldValue("active", true);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, ProjectInfo, &row, self.allocator);
+        var row = try crud.create(self.client.project, .{
+            .tenant_id = tenant_id,
+            .org_id = org_id,
+            .name = name,
+            .description = description,
+            .active = true,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.project.deinitRow(&row);
         return row.id;
     }
 
     pub fn getProjectForTenant(self: *IamStore, id: i64, tenant_id: i64) !?ProjectRow {
         const preds = self.client.project.predicates;
-        const id_q = preds.idEQ(.{ .int = id });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var e = (try crud.first(self.client.project, .{zent.sql.And(&id_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, ProjectInfo, &e, self.allocator);
+        var e = (try crud.first(self.client.project, .{ preds.idEQ(.{ .int = id }), preds.tenant_idEQ(.{ .int = tenant_id }) })) orelse return null;
+        defer self.client.project.deinitRow(&e);
         return try self.dupProject(e);
     }
 
     pub fn getProject(self: *IamStore, id: i64) !?ProjectRow {
         var e = (try crud.get(self.client.project, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, ProjectInfo, &e, self.allocator);
+        defer self.client.project.deinitRow(&e);
         return try self.dupProject(e);
     }
 
@@ -457,10 +448,7 @@ pub const IamStore = struct {
 
     pub fn deleteProject(self: *IamStore, id: i64) !void {
         const preds = self.client.project.predicates;
-        var d = self.client.project.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.project, .{preds.idEQ(.{ .int = id })});
     }
 
     // ── Application ──────────────────────────────────────────
@@ -508,43 +496,40 @@ pub const IamStore = struct {
         pkce_required: bool,
         now: i64,
     ) !i64 {
-        var b = try self.client.application.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("project_id", project_id);
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("type", app_type);
-        _ = try b.setFieldValue("client_id", client_id);
-        _ = try b.setFieldValue("client_secret_hash", secret_hash);
-        _ = try b.setFieldValue("redirect_uris", redirect_uris);
-        _ = try b.setFieldValue("post_logout_redirect_uris", post_logout_redirect_uris);
-        _ = try b.setFieldValue("allowed_origins", allowed_origins);
-        _ = try b.setFieldValue("grant_types", grant_types);
-        _ = try b.setFieldValue("response_types", response_types);
-        _ = try b.setFieldValue("scopes", scopes);
-        _ = try b.setFieldValue("access_token_ttl", access_token_ttl);
-        _ = try b.setFieldValue("refresh_token_ttl", refresh_token_ttl);
-        _ = try b.setFieldValue("pkce_required", pkce_required);
-        _ = try b.setFieldValue("active", true);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, ApplicationInfo, &row, self.allocator);
+        var row = try crud.create(self.client.application, .{
+            .tenant_id = tenant_id,
+            .project_id = project_id,
+            .name = name,
+            .type = app_type,
+            .client_id = client_id,
+            .client_secret_hash = secret_hash,
+            .redirect_uris = redirect_uris,
+            .post_logout_redirect_uris = post_logout_redirect_uris,
+            .allowed_origins = allowed_origins,
+            .grant_types = grant_types,
+            .response_types = response_types,
+            .scopes = scopes,
+            .access_token_ttl = access_token_ttl,
+            .refresh_token_ttl = refresh_token_ttl,
+            .pkce_required = pkce_required,
+            .active = true,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.application.deinitRow(&row);
         return row.id;
     }
 
     pub fn getApplicationForTenant(self: *IamStore, id: i64, tenant_id: i64) !?ApplicationRow {
         const preds = self.client.application.predicates;
-        const id_q = preds.idEQ(.{ .int = id });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var e = (try crud.first(self.client.application, .{zent.sql.And(&id_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, ApplicationInfo, &e, self.allocator);
+        var e = (try crud.first(self.client.application, .{ preds.idEQ(.{ .int = id }), preds.tenant_idEQ(.{ .int = tenant_id }) })) orelse return null;
+        defer self.client.application.deinitRow(&e);
         return try self.dupApplication(e);
     }
 
     pub fn getApplication(self: *IamStore, id: i64) !?ApplicationRow {
         var e = (try crud.get(self.client.application, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, ApplicationInfo, &e, self.allocator);
+        defer self.client.application.deinitRow(&e);
         return try self.dupApplication(e);
     }
 
@@ -552,26 +537,22 @@ pub const IamStore = struct {
     /// deployments, but callers with a tenant must never resolve a foreign row.
     pub fn getApplicationByClientIdForTenant(self: *IamStore, client_id: []const u8, tenant_id: i64) !?ApplicationRow {
         const preds = self.client.application.predicates;
-        const client_q = preds.client_idEQ(.{ .string = client_id });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var e = (try crud.first(self.client.application, .{zent.sql.And(&client_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, ApplicationInfo, &e, self.allocator);
+        var e = (try crud.first(self.client.application, .{ preds.client_idEQ(.{ .string = client_id }), preds.tenant_idEQ(.{ .int = tenant_id }) })) orelse return null;
+        defer self.client.application.deinitRow(&e);
         return try self.dupApplication(e);
     }
 
     pub fn getApplicationByClientId(self: *IamStore, client_id: []const u8) !?ApplicationRow {
         const preds = self.client.application.predicates;
         var e = (try crud.first(self.client.application, .{preds.client_idEQ(.{ .string = client_id })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, ApplicationInfo, &e, self.allocator);
+        defer self.client.application.deinitRow(&e);
         return try self.dupApplication(e);
     }
 
     pub fn listApplicationsByProjectForTenant(self: *IamStore, project_id: i64, tenant_id: i64) !ApplicationListResult {
         const preds = self.client.application.predicates;
-        const project_q = preds.project_idEQ(.{ .int = project_id });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        const rows = try crud.all(self.client.application, .{zent.sql.And(&project_q, &tenant_q)});
-        defer zent.crud_helpers.deinitRows(infos, ApplicationInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.application, .{ preds.project_idEQ(.{ .int = project_id }), preds.tenant_idEQ(.{ .int = tenant_id }) });
+        defer self.client.application.deinitRows(&rows);
         var out = try self.allocator.alloc(ApplicationRow, rows.items.len);
         var i: usize = 0;
         errdefer {
@@ -599,8 +580,8 @@ pub const IamStore = struct {
             }
         }
         const preds = self.client.application.predicates;
-        const rows = try crud.all(self.client.application, .{preds.project_idEQ(.{ .int = project_id })});
-        defer zent.crud_helpers.deinitRows(infos, ApplicationInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.application, .{preds.project_idEQ(.{ .int = project_id })});
+        defer self.client.application.deinitRows(&rows);
 
         var out = try self.allocator.alloc(ApplicationRow, rows.items.len);
         var i: usize = 0;
@@ -620,38 +601,23 @@ pub const IamStore = struct {
         defer tx.deinit();
         {
             const preds = tx.client.consent.predicates;
-            var d = tx.client.consent.Delete();
-            defer d.deinit();
-            _ = try d.Where(.{preds.application_idEQ(.{ .int = id })});
-            _ = try d.Exec();
+            _ = try crud.delete(tx.client.consent, .{preds.application_idEQ(.{ .int = id })});
         }
         {
             const preds = tx.client.refresh_token.predicates;
-            var d = tx.client.refresh_token.Delete();
-            defer d.deinit();
-            _ = try d.Where(.{preds.application_idEQ(.{ .int = id })});
-            _ = try d.Exec();
+            _ = try crud.delete(tx.client.refresh_token, .{preds.application_idEQ(.{ .int = id })});
         }
         {
             const preds = tx.client.authorization_code.predicates;
-            var d = tx.client.authorization_code.Delete();
-            defer d.deinit();
-            _ = try d.Where(.{preds.application_idEQ(.{ .int = id })});
-            _ = try d.Exec();
+            _ = try crud.delete(tx.client.authorization_code, .{preds.application_idEQ(.{ .int = id })});
         }
         {
             const preds = tx.client.device_code.predicates;
-            var d = tx.client.device_code.Delete();
-            defer d.deinit();
-            _ = try d.Where(.{preds.application_idEQ(.{ .int = id })});
-            _ = try d.Exec();
+            _ = try crud.delete(tx.client.device_code, .{preds.application_idEQ(.{ .int = id })});
         }
         {
             const preds = tx.client.application.predicates;
-            var d = tx.client.application.Delete();
-            defer d.deinit();
-            _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-            _ = try d.Exec();
+            _ = try crud.delete(tx.client.application, .{preds.idEQ(.{ .int = id })});
         }
         try tx.commit();
     }
@@ -672,32 +638,29 @@ pub const IamStore = struct {
     }
 
     pub fn createRole(self: *IamStore, tenant_id: i64, project_id: i64, key: []const u8, name: []const u8, permissions: []const u8, now: i64) !i64 {
-        var b = try self.client.role.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("project_id", project_id);
-        _ = try b.setFieldValue("key", key);
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("permissions", permissions);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, RoleInfo, &row, self.allocator);
+        var row = try crud.create(self.client.role, .{
+            .tenant_id = tenant_id,
+            .project_id = project_id,
+            .key = key,
+            .name = name,
+            .permissions = permissions,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.role.deinitRow(&row);
         return row.id;
     }
 
     pub fn getRoleForTenant(self: *IamStore, id: i64, tenant_id: i64) !?RoleRow {
         const preds = self.client.role.predicates;
-        const id_q = preds.idEQ(.{ .int = id });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var e = (try crud.first(self.client.role, .{zent.sql.And(&id_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, RoleInfo, &e, self.allocator);
+        var e = (try crud.first(self.client.role, .{ preds.idEQ(.{ .int = id }), preds.tenant_idEQ(.{ .int = tenant_id }) })) orelse return null;
+        defer self.client.role.deinitRow(&e);
         return try self.dupRole(e);
     }
 
     pub fn getRole(self: *IamStore, id: i64) !?RoleRow {
         var e = (try crud.get(self.client.role, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, RoleInfo, &e, self.allocator);
+        defer self.client.role.deinitRow(&e);
         return try self.dupRole(e);
     }
 
@@ -717,11 +680,8 @@ pub const IamStore = struct {
             n += 1;
         }
 
-        var q = self.client.role.Query();
-        defer q.deinit();
-        _ = try q.Where(buf[0..n]);
-        var rows = try q.All();
-        defer zent.crud_helpers.deinitRows(infos, RoleInfo, &rows, self.allocator);
+        var rows = try crud.all(self.client.role, buf[0..n]);
+        defer self.client.role.deinitRows(&rows);
 
         var out = try self.allocator.alloc(RoleRow, rows.items.len);
         var i: usize = 0;
@@ -738,10 +698,8 @@ pub const IamStore = struct {
 
     pub fn listRolesByProjectForTenant(self: *IamStore, project_id: i64, tenant_id: i64) !RoleListResult {
         const preds = self.client.role.predicates;
-        const project_q = preds.project_idEQ(.{ .int = project_id });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        const rows = try crud.all(self.client.role, .{zent.sql.And(&project_q, &tenant_q)});
-        defer zent.crud_helpers.deinitRows(infos, RoleInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.role, .{ preds.project_idEQ(.{ .int = project_id }), preds.tenant_idEQ(.{ .int = tenant_id }) });
+        defer self.client.role.deinitRows(&rows);
         var out = try self.allocator.alloc(RoleRow, rows.items.len);
         var i: usize = 0;
         errdefer {
@@ -767,8 +725,8 @@ pub const IamStore = struct {
             }
         }
         const preds = self.client.role.predicates;
-        const rows = try crud.all(self.client.role, .{preds.project_idEQ(.{ .int = project_id })});
-        defer zent.crud_helpers.deinitRows(infos, RoleInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.role, .{preds.project_idEQ(.{ .int = project_id })});
+        defer self.client.role.deinitRows(&rows);
 
         var out = try self.allocator.alloc(RoleRow, rows.items.len);
         var i: usize = 0;
@@ -788,17 +746,11 @@ pub const IamStore = struct {
         defer tx.deinit();
         {
             const apreds = tx.client.role_assignment.predicates;
-            var da = tx.client.role_assignment.Delete();
-            defer da.deinit();
-            _ = try da.Where(.{apreds.role_idEQ(.{ .int = id })});
-            _ = try da.Exec();
+            _ = try crud.delete(tx.client.role_assignment, .{apreds.role_idEQ(.{ .int = id })});
         }
         {
             const rpreds = tx.client.role.predicates;
-            var dr = tx.client.role.Delete();
-            defer dr.deinit();
-            _ = try dr.Where(.{rpreds.idEQ(.{ .int = id })});
-            _ = try dr.Exec();
+            _ = try crud.delete(tx.client.role, .{rpreds.idEQ(.{ .int = id })});
         }
         try tx.commit();
     }
@@ -806,16 +758,15 @@ pub const IamStore = struct {
     // ── RoleAssignment ───────────────────────────────────────
 
     pub fn assignRole(self: *IamStore, tenant_id: i64, user_id: i64, role_id: i64, project_id: i64, now: i64) !i64 {
-        var b = try self.client.role_assignment.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("role_id", role_id);
-        _ = try b.setFieldValue("project_id", project_id);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, RoleAssignmentInfo, &row, self.allocator);
+        var row = try crud.create(self.client.role_assignment, .{
+            .tenant_id = tenant_id,
+            .user_id = user_id,
+            .role_id = role_id,
+            .project_id = project_id,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.role_assignment.deinitRow(&row);
         return row.id;
     }
 
@@ -839,7 +790,7 @@ pub const IamStore = struct {
         _ = try q.Where(buf[0..n]);
         _ = q.Select(&.{"role_id"});
         var rows = try q.All();
-        defer zent.crud_helpers.deinitRows(infos, RoleAssignmentInfo, &rows, self.allocator);
+        defer self.client.role_assignment.deinitRows(&rows);
 
         var out = try self.allocator.alloc(i64, rows.items.len);
         var i: usize = 0;
@@ -861,8 +812,8 @@ pub const IamStore = struct {
             buf[n] = preds.project_idEQ(.{ .int = pid });
             n += 1;
         }
-        const rows = try crud.all(self.client.role_assignment, buf[0..n]);
-        defer zent.crud_helpers.deinitRows(infos, RoleAssignmentInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.role_assignment, buf[0..n]);
+        defer self.client.role_assignment.deinitRows(&rows);
 
         var out = try self.allocator.alloc(i64, rows.items.len);
         var i: usize = 0;
@@ -875,10 +826,7 @@ pub const IamStore = struct {
 
     pub fn removeRoleAssignment(self: *IamStore, id: i64) !void {
         const preds = self.client.role_assignment.predicates;
-        var d = self.client.role_assignment.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.role_assignment, .{preds.idEQ(.{ .int = id })});
     }
 
     // ── Session ──────────────────────────────────────────────
@@ -913,70 +861,55 @@ pub const IamStore = struct {
         expires_at: i64,
         now: i64,
     ) !i64 {
-        var b = try self.client.session.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("client_id", client_id);
-        _ = try b.setFieldValue("device_id", device_id);
-        _ = try b.setFieldValue("ip", ip);
-        _ = try b.setFieldValue("user_agent", user_agent);
-        _ = try b.setFieldValue("auth_method", auth_method);
-        _ = try b.setFieldValue("last_seen_at", now);
-        _ = try b.setFieldValue("expires_at", expires_at);
-        _ = try b.setFieldValue("revoked_at", 0);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, SessionInfo, &row, self.allocator);
+        var row = try crud.create(self.client.session, .{
+            .tenant_id = tenant_id,
+            .user_id = user_id,
+            .client_id = client_id,
+            .device_id = device_id,
+            .ip = ip,
+            .user_agent = user_agent,
+            .auth_method = auth_method,
+            .last_seen_at = now,
+            .expires_at = expires_at,
+            .revoked_at = 0,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.session.deinitRow(&row);
         return row.id;
     }
 
     pub fn getSessionForTenant(self: *IamStore, id: i64, tenant_id: i64) !?SessionRow {
         const preds = self.client.session.predicates;
-        const id_q = preds.idEQ(.{ .int = id });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var e = (try crud.first(self.client.session, .{zent.sql.And(&id_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, SessionInfo, &e, self.allocator);
+        var e = (try crud.first(self.client.session, .{ preds.idEQ(.{ .int = id }), preds.tenant_idEQ(.{ .int = tenant_id }) })) orelse return null;
+        defer self.client.session.deinitRow(&e);
         return try self.dupSession(e);
     }
 
     pub fn getSession(self: *IamStore, id: i64) !?SessionRow {
         var e = (try crud.get(self.client.session, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, SessionInfo, &e, self.allocator);
+        defer self.client.session.deinitRow(&e);
         return try self.dupSession(e);
     }
 
     pub fn revokeSession(self: *IamStore, id: i64, now: i64) !void {
         const preds = self.client.session.predicates;
-        var u = self.client.session.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("revoked_at", now);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        _ = try crud.update(self.client.session, .{ .revoked_at = now, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 
     /// Revoke all active sessions for a user (password change / logout-all).
     pub fn revokeSessionsForUser(self: *IamStore, user_id: i64, now: i64) !void {
         const preds = self.client.session.predicates;
-        const u_q = preds.user_idEQ(.{ .int = user_id });
-        const r_q = preds.revoked_atEQ(.{ .int = 0 });
-        const and_q = zent.sql.And(&u_q, &r_q);
-        var u = self.client.session.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("revoked_at", now);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{and_q});
-        _ = try u.Save();
+        _ = try crud.update(self.client.session, .{ .revoked_at = now, .updated_at = now }, .{
+            preds.user_idEQ(.{ .int = user_id }),
+            preds.revoked_atEQ(.{ .int = 0 }),
+        });
     }
 
     pub fn listSessionsForUserForTenant(self: *IamStore, user_id: i64, tenant_id: i64) !SessionListResult {
         const preds = self.client.session.predicates;
-        const user_q = preds.user_idEQ(.{ .int = user_id });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        const rows = try crud.all(self.client.session, .{zent.sql.And(&user_q, &tenant_q)});
-        defer zent.crud_helpers.deinitRows(infos, SessionInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.session, .{ preds.user_idEQ(.{ .int = user_id }), preds.tenant_idEQ(.{ .int = tenant_id }) });
+        defer self.client.session.deinitRows(&rows);
         var out = try self.allocator.alloc(SessionRow, rows.items.len);
         var i: usize = 0;
         errdefer {
@@ -992,8 +925,8 @@ pub const IamStore = struct {
 
     pub fn listSessionsForUser(self: *IamStore, user_id: i64) !SessionListResult {
         const preds = self.client.session.predicates;
-        const rows = try crud.all(self.client.session, .{preds.user_idEQ(.{ .int = user_id })});
-        defer zent.crud_helpers.deinitRows(infos, SessionInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.session, .{preds.user_idEQ(.{ .int = user_id })});
+        defer self.client.session.deinitRows(&rows);
 
         var out = try self.allocator.alloc(SessionRow, rows.items.len);
         var i: usize = 0;
@@ -1043,40 +976,37 @@ pub const IamStore = struct {
         expires_at: i64,
         now: i64,
     ) !i64 {
-        var b = try self.client.authorization_code.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("application_id", application_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("code_hash", code_hash);
-        _ = try b.setFieldValue("redirect_uri", redirect_uri);
-        _ = try b.setFieldValue("scope", scope);
-        _ = try b.setFieldValue("nonce", nonce);
-        _ = try b.setFieldValue("code_challenge", code_challenge);
-        _ = try b.setFieldValue("code_challenge_method", code_challenge_method);
-        _ = try b.setFieldValue("expires_at", expires_at);
-        _ = try b.setFieldValue("used_at", 0);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, AuthorizationCodeInfo, &row, self.allocator);
+        var row = try crud.create(self.client.authorization_code, .{
+            .tenant_id = tenant_id,
+            .application_id = application_id,
+            .user_id = user_id,
+            .code_hash = code_hash,
+            .redirect_uri = redirect_uri,
+            .scope = scope,
+            .nonce = nonce,
+            .code_challenge = code_challenge,
+            .code_challenge_method = code_challenge_method,
+            .expires_at = expires_at,
+            .used_at = 0,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.authorization_code.deinitRow(&row);
         return row.id;
     }
 
     /// Look up an authorization code by its stored (hashed) code value.
     pub fn getAuthCodeByHashForTenant(self: *IamStore, code_hash: []const u8, tenant_id: i64) !?AuthorizationCodeRow {
         const preds = self.client.authorization_code.predicates;
-        const hash_q = preds.code_hashEQ(.{ .string = code_hash });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var e = (try crud.first(self.client.authorization_code, .{zent.sql.And(&hash_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, AuthorizationCodeInfo, &e, self.allocator);
+        var e = (try crud.first(self.client.authorization_code, .{ preds.code_hashEQ(.{ .string = code_hash }), preds.tenant_idEQ(.{ .int = tenant_id }) })) orelse return null;
+        defer self.client.authorization_code.deinitRow(&e);
         return try self.dupAuthCode(e);
     }
 
     pub fn getAuthCodeByHash(self: *IamStore, code_hash: []const u8) !?AuthorizationCodeRow {
         const preds = self.client.authorization_code.predicates;
         var e = (try crud.first(self.client.authorization_code, .{preds.code_hashEQ(.{ .string = code_hash })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, AuthorizationCodeInfo, &e, self.allocator);
+        defer self.client.authorization_code.deinitRow(&e);
         return try self.dupAuthCode(e);
     }
 
@@ -1084,22 +1014,15 @@ pub const IamStore = struct {
     /// already consumed it (used_at != 0).
     pub fn consumeAuthCode(self: *IamStore, id: i64, now: i64) !bool {
         const preds = self.client.authorization_code.predicates;
-        var u = self.client.authorization_code.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("used_at", now);
-        _ = try u.setFieldValue("updated_at", now);
-        const unused = preds.used_atEQ(.{ .int = 0 });
-        const id_q = preds.idEQ(.{ .int = id });
-        _ = try u.Where(.{zent.sql.And(&id_q, &unused)});
-        return (try u.Save()) > 0;
+        return (try crud.update(self.client.authorization_code, .{ .used_at = now, .updated_at = now }, .{
+            preds.idEQ(.{ .int = id }),
+            preds.used_atEQ(.{ .int = 0 }),
+        })) > 0;
     }
 
     pub fn purgeExpiredAuthCodes(self: *IamStore, now: i64) !void {
         const preds = self.client.authorization_code.predicates;
-        var d = self.client.authorization_code.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.expires_atLT(.{ .int = now })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.authorization_code, .{preds.expires_atLT(.{ .int = now })});
     }
 
     // ── RefreshToken ─────────────────────────────────────────
@@ -1134,22 +1057,21 @@ pub const IamStore = struct {
         expires_at: i64,
         now: i64,
     ) !i64 {
-        var b = try self.client.refresh_token.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("application_id", application_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("session_id", session_id);
-        _ = try b.setFieldValue("token_hash", token_hash);
-        _ = try b.setFieldValue("family_id", family_id);
-        _ = try b.setFieldValue("scope", scope);
-        _ = try b.setFieldValue("expires_at", expires_at);
-        _ = try b.setFieldValue("revoked_at", 0);
-        _ = try b.setFieldValue("rotated_at", 0);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, RefreshTokenInfo, &row, self.allocator);
+        var row = try crud.create(self.client.refresh_token, .{
+            .tenant_id = tenant_id,
+            .application_id = application_id,
+            .user_id = user_id,
+            .session_id = session_id,
+            .token_hash = token_hash,
+            .family_id = family_id,
+            .scope = scope,
+            .expires_at = expires_at,
+            .revoked_at = 0,
+            .rotated_at = 0,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.refresh_token.deinitRow(&row);
         return row.id;
     }
 
@@ -1157,28 +1079,21 @@ pub const IamStore = struct {
     /// the caller must see an already-rotated row to detect reuse.
     pub fn findRefreshTokenByHashForTenant(self: *IamStore, token_hash: []const u8, tenant_id: i64) !?RefreshTokenRow {
         const preds = self.client.refresh_token.predicates;
-        const hash_q = preds.token_hashEQ(.{ .string = token_hash });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var e = (try crud.first(self.client.refresh_token, .{zent.sql.And(&hash_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, RefreshTokenInfo, &e, self.allocator);
+        var e = (try crud.first(self.client.refresh_token, .{ preds.token_hashEQ(.{ .string = token_hash }), preds.tenant_idEQ(.{ .int = tenant_id }) })) orelse return null;
+        defer self.client.refresh_token.deinitRow(&e);
         return try self.dupRefreshToken(e);
     }
 
     pub fn findRefreshTokenByHash(self: *IamStore, token_hash: []const u8) !?RefreshTokenRow {
         const preds = self.client.refresh_token.predicates;
         var e = (try crud.first(self.client.refresh_token, .{preds.token_hashEQ(.{ .string = token_hash })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, RefreshTokenInfo, &e, self.allocator);
+        defer self.client.refresh_token.deinitRow(&e);
         return try self.dupRefreshToken(e);
     }
 
     pub fn revokeRefreshToken(self: *IamStore, id: i64, now: i64) !void {
         const preds = self.client.refresh_token.predicates;
-        var u = self.client.refresh_token.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("revoked_at", now);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        _ = try crud.update(self.client.refresh_token, .{ .revoked_at = now, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 
     /// Atomically mark a refresh token as rotated away: single-use. The row is
@@ -1186,27 +1101,18 @@ pub const IamStore = struct {
     /// false when another writer already rotated or revoked it.
     pub fn rotateRefreshToken(self: *IamStore, id: i64, now: i64) !bool {
         const preds = self.client.refresh_token.predicates;
-        var u = self.client.refresh_token.Update();
-        defer u.deinit();
-        try u.setFields(.{ .rotated_at = now, .revoked_at = now, .updated_at = now });
-        _ = try u.Where(.{
+        return (try crud.update(self.client.refresh_token, .{ .rotated_at = now, .revoked_at = now, .updated_at = now }, .{
             preds.idEQ(.{ .int = id }),
             preds.rotated_atEQ(.{ .int = 0 }),
             preds.revoked_atEQ(.{ .int = 0 }),
-        });
-        return (try u.Save()) > 0;
+        })) > 0;
     }
 
     /// Revoke every token in a rotation family (reuse detected).
     pub fn revokeRefreshTokenFamily(self: *IamStore, family_id: []const u8, now: i64) !void {
         if (family_id.len == 0) return;
         const preds = self.client.refresh_token.predicates;
-        var u = self.client.refresh_token.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("revoked_at", now);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.family_idEQ(.{ .string = family_id })});
-        _ = try u.Save();
+        _ = try crud.update(self.client.refresh_token, .{ .revoked_at = now, .updated_at = now }, .{preds.family_idEQ(.{ .string = family_id })});
     }
 
     // ── Consent ──────────────────────────────────────────────
@@ -1227,58 +1133,46 @@ pub const IamStore = struct {
     pub fn upsertConsent(self: *IamStore, tenant_id: i64, application_id: i64, user_id: i64, scope: []const u8, now: i64) !i64 {
         const preds = self.client.consent.predicates;
         var existing = try crud.first(self.client.consent, .{
-            zent.sql.And(
-                &preds.application_idEQ(.{ .int = application_id }),
-                &preds.user_idEQ(.{ .int = user_id }),
-            ),
+            preds.application_idEQ(.{ .int = application_id }),
+            preds.user_idEQ(.{ .int = user_id }),
         });
         if (existing) |*e| {
-            defer zent.codegen.deinitEntity(infos, ConsentInfo, e, self.allocator);
+            defer self.client.consent.deinitRow(e);
             const id = e.id;
-            var u = self.client.consent.Update();
-            defer u.deinit();
-            _ = try u.setFieldValue("scope", scope);
-            _ = try u.setFieldValue("granted_at", now);
-            _ = try u.setFieldValue("updated_at", now);
-            _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-            _ = try u.Save();
+            _ = try crud.update(self.client.consent, .{ .scope = scope, .granted_at = now, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
             return id;
         }
-        var b = try self.client.consent.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("application_id", application_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("scope", scope);
-        _ = try b.setFieldValue("granted_at", now);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, ConsentInfo, &row, self.allocator);
+        var row = try crud.create(self.client.consent, .{
+            .tenant_id = tenant_id,
+            .application_id = application_id,
+            .user_id = user_id,
+            .scope = scope,
+            .granted_at = now,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.consent.deinitRow(&row);
         return row.id;
     }
 
     pub fn getConsentForTenant(self: *IamStore, application_id: i64, user_id: i64, tenant_id: i64) !?ConsentRow {
         const preds = self.client.consent.predicates;
-        const app_q = preds.application_idEQ(.{ .int = application_id });
-        const user_q = preds.user_idEQ(.{ .int = user_id });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
         var e = (try crud.first(self.client.consent, .{
-            zent.sql.And(&zent.sql.And(&app_q, &user_q), &tenant_q),
+            preds.application_idEQ(.{ .int = application_id }),
+            preds.user_idEQ(.{ .int = user_id }),
+            preds.tenant_idEQ(.{ .int = tenant_id }),
         })) orelse return null;
-        defer zent.codegen.deinitEntity(infos, ConsentInfo, &e, self.allocator);
+        defer self.client.consent.deinitRow(&e);
         return try self.dupConsent(e);
     }
 
     pub fn getConsent(self: *IamStore, application_id: i64, user_id: i64) !?ConsentRow {
         const preds = self.client.consent.predicates;
         var e = (try crud.first(self.client.consent, .{
-            zent.sql.And(
-                &preds.application_idEQ(.{ .int = application_id }),
-                &preds.user_idEQ(.{ .int = user_id }),
-            ),
+            preds.application_idEQ(.{ .int = application_id }),
+            preds.user_idEQ(.{ .int = user_id }),
         })) orelse return null;
-        defer zent.codegen.deinitEntity(infos, ConsentInfo, &e, self.allocator);
+        defer self.client.consent.deinitRow(&e);
         return try self.dupConsent(e);
     }
 
@@ -1311,53 +1205,48 @@ pub const IamStore = struct {
         expires_at: i64,
         now: i64,
     ) !i64 {
-        var b = try self.client.device_code.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("application_id", application_id);
-        _ = try b.setFieldValue("device_code_hash", device_code_hash);
-        _ = try b.setFieldValue("user_code", user_code);
-        _ = try b.setFieldValue("scope", scope);
-        _ = try b.setFieldValue("user_id", 0);
-        _ = try b.setFieldValue("status", "pending");
-        _ = try b.setFieldValue("expires_at", expires_at);
-        _ = try b.setFieldValue("last_polled_at", 0);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, DeviceCodeInfo, &row, self.allocator);
+        var row = try crud.create(self.client.device_code, .{
+            .tenant_id = tenant_id,
+            .application_id = application_id,
+            .device_code_hash = device_code_hash,
+            .user_code = user_code,
+            .scope = scope,
+            .user_id = 0,
+            .status = "pending",
+            .expires_at = expires_at,
+            .last_polled_at = 0,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.device_code.deinitRow(&row);
         return row.id;
     }
 
     pub fn getDeviceCodeByHashForTenant(self: *IamStore, device_code_hash: []const u8, tenant_id: i64) !?DeviceCodeRow {
         const preds = self.client.device_code.predicates;
-        const hash_q = preds.device_code_hashEQ(.{ .string = device_code_hash });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var e = (try crud.first(self.client.device_code, .{zent.sql.And(&hash_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, DeviceCodeInfo, &e, self.allocator);
+        var e = (try crud.first(self.client.device_code, .{ preds.device_code_hashEQ(.{ .string = device_code_hash }), preds.tenant_idEQ(.{ .int = tenant_id }) })) orelse return null;
+        defer self.client.device_code.deinitRow(&e);
         return try self.dupDeviceCode(e);
     }
 
     pub fn getDeviceCodeByHash(self: *IamStore, device_code_hash: []const u8) !?DeviceCodeRow {
         const preds = self.client.device_code.predicates;
         var e = (try crud.first(self.client.device_code, .{preds.device_code_hashEQ(.{ .string = device_code_hash })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, DeviceCodeInfo, &e, self.allocator);
+        defer self.client.device_code.deinitRow(&e);
         return try self.dupDeviceCode(e);
     }
 
     pub fn getDeviceCodeByUserCodeForTenant(self: *IamStore, user_code: []const u8, tenant_id: i64) !?DeviceCodeRow {
         const preds = self.client.device_code.predicates;
-        const code_q = preds.user_codeEQ(.{ .string = user_code });
-        const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var e = (try crud.first(self.client.device_code, .{zent.sql.And(&code_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, DeviceCodeInfo, &e, self.allocator);
+        var e = (try crud.first(self.client.device_code, .{ preds.user_codeEQ(.{ .string = user_code }), preds.tenant_idEQ(.{ .int = tenant_id }) })) orelse return null;
+        defer self.client.device_code.deinitRow(&e);
         return try self.dupDeviceCode(e);
     }
 
     pub fn getDeviceCodeByUserCode(self: *IamStore, user_code: []const u8) !?DeviceCodeRow {
         const preds = self.client.device_code.predicates;
         var e = (try crud.first(self.client.device_code, .{preds.user_codeEQ(.{ .string = user_code })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, DeviceCodeInfo, &e, self.allocator);
+        defer self.client.device_code.deinitRow(&e);
         return try self.dupDeviceCode(e);
     }
 
@@ -1365,39 +1254,29 @@ pub const IamStore = struct {
     /// Returns false if the code was already resolved or consumed.
     pub fn resolveDeviceCode(self: *IamStore, id: i64, status: []const u8, user_id: i64, now: i64) !bool {
         const preds = self.client.device_code.predicates;
-        var u = self.client.device_code.Update();
-        defer u.deinit();
-        try u.setFields(.{ .status = status, .user_id = user_id, .updated_at = now });
-        _ = try u.Where(.{ preds.idEQ(.{ .int = id }), preds.statusEQ(.{ .string = "pending" }) });
-        return (try u.Save()) > 0;
+        return (try crud.update(self.client.device_code, .{ .status = status, .user_id = user_id, .updated_at = now }, .{
+            preds.idEQ(.{ .int = id }),
+            preds.statusEQ(.{ .string = "pending" }),
+        })) > 0;
     }
 
     pub fn touchDeviceCode(self: *IamStore, id: i64, now: i64) !void {
         const preds = self.client.device_code.predicates;
-        var u = self.client.device_code.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("last_polled_at", now);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        _ = try crud.update(self.client.device_code, .{ .last_polled_at = now, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 
     /// Single-use: the token grant marks the code used. Returns false unless
     /// the code was still approved at update time.
     pub fn consumeDeviceCode(self: *IamStore, id: i64, now: i64) !bool {
         const preds = self.client.device_code.predicates;
-        var u = self.client.device_code.Update();
-        defer u.deinit();
-        try u.setFields(.{ .status = "used", .updated_at = now });
-        _ = try u.Where(.{ preds.idEQ(.{ .int = id }), preds.statusEQ(.{ .string = "approved" }) });
-        return (try u.Save()) > 0;
+        return (try crud.update(self.client.device_code, .{ .status = "used", .updated_at = now }, .{
+            preds.idEQ(.{ .int = id }),
+            preds.statusEQ(.{ .string = "approved" }),
+        })) > 0;
     }
 
     pub fn purgeExpiredDeviceCodes(self: *IamStore, now: i64) !void {
         const preds = self.client.device_code.predicates;
-        var d = self.client.device_code.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.expires_atLT(.{ .int = now })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.device_code, .{preds.expires_atLT(.{ .int = now })});
     }
 };

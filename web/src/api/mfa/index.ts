@@ -1,2 +1,14 @@
 export * from './types';
-export { createIdp, enrollTotp, generateRecoveryCodes, getMfaPolicy, listIdps, setMfaPolicy, verifyTotp } from './query';
+export {
+  createIdp,
+  deleteIdp,
+  enrollTotp,
+  generateRecoveryCodes,
+  getMfaPolicy,
+  listIdps,
+  listPublicIdps,
+  setMfaPolicy,
+  startIdpLogin,
+  updateIdp,
+  verifyTotp,
+} from './query';

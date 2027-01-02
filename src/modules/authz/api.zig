@@ -98,7 +98,7 @@ pub fn AuthzApi(comptime Service: type, comptime UserService: type) type {
         fn check(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
             const caller = (try self.requireCaller(ctx)) orelse return;
-            const req = ctx.bindJsonLoose(CheckReq) catch {
+            const req = ctx.bindJsonLoose(CheckReq) catch { // harden: ignore tenant-from-body — 下方强制校验非超管 subject_id 与 tenant_id 均等于调用者身份
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
             };

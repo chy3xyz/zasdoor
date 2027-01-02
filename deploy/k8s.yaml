@@ -27,7 +27,7 @@ spec:
     spec:
       containers:
       - name: zasdoor
-        image: chy3xyz/zasdoor:0.5.2
+        image: chy3xyz/zasdoor:0.5.3
         ports:
         - containerPort: 8000
         env:

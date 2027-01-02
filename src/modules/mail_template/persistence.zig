@@ -63,7 +63,7 @@ pub const TemplateStore = struct {
     pub fn getByCode(self: *TemplateStore, code: []const u8) !?TemplateRow {
         const preds = self.client.email_template.predicates;
         var entity = (try crud.first(self.client.email_template, .{preds.codeEQ(.{ .string = code })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, EmailTemplateInfo, &entity, self.allocator);
+        defer self.client.email_template.deinitRow(&entity);
         return try self.dup(entity);
     }
 
@@ -75,18 +75,14 @@ pub const TemplateStore = struct {
     pub fn upsert(self: *TemplateStore, code: []const u8, subject: []const u8, body: []const u8, now: i64) !void {
         var b = try self.client.email_template.Create();
         defer b.deinit();
-        _ = try b.setFieldValue("code", code);
-        _ = try b.setFieldValue("subject", subject);
-        _ = try b.setFieldValue("body", body);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
+        try b.setFields(.{ .code = code, .subject = subject, .body = body, .created_at = now, .updated_at = now });
         var row = try b.SaveOrUpdateOnWith(&.{"code"}, &.{
             .{ .column = "subject", .expr = "{x:subject}" },
             .{ .column = "body", .expr = "{x:body}" },
             .{ .column = "created_at", .expr = "{t:created_at}" },
             .{ .column = "updated_at", .expr = "{x:updated_at}" },
         });
-        defer zent.codegen.deinitEntity(infos, EmailTemplateInfo, &row, self.allocator);
+        defer self.client.email_template.deinitRow(&row);
     }
 
     pub fn list(self: *TemplateStore, page: usize, page_size: usize) !TemplateListResult {

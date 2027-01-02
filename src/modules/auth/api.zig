@@ -355,7 +355,7 @@ pub fn AuthApi(comptime Service: type) type {
 
         fn resetPassword(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            const req = ctx.bindJsonLoose(ResetPasswordReq) catch {
+            const req = ctx.bindJsonLoose(ResetPasswordReq) catch { // harden: ignore tenant-from-body — user_id 属于邮件重置链接参数且必须连同随机 token 校验通过才生效
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
             };
@@ -404,7 +404,7 @@ pub fn AuthApi(comptime Service: type) type {
 
         fn verifyEmail(ctx: *http.Context) !void {
             const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            const req = ctx.bindJsonLoose(VerifyEmailReq) catch {
+            const req = ctx.bindJsonLoose(VerifyEmailReq) catch { // harden: ignore tenant-from-body — user_id 必须连同邮箱验证 token 校验通过才生效
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
             };

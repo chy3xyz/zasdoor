@@ -1,6 +1,7 @@
 export {
   forgotPassword,
   changePassword,
+  exchangeSamlTicket,
   login,
   logout,
   me,
@@ -19,6 +20,8 @@ export type {
   LoginResult,
   RegisterRequest,
   ResetPasswordRequest,
+  SamlExchangeRequest,
+  SamlExchangeResult,
   UpdateProfileRequest,
   VerifyEmailRequest,
 } from './types';

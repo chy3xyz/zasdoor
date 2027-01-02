@@ -96,17 +96,9 @@ pub const Store = struct {
             \\RETURNING "count"
         ;
         const driver = self.client.driver;
-        const args = [_]zent.sql.Value{
-            .{ .string = scope },
-            .{ .string = key },
-            .{ .int = now },
-            .{ .int = now },
-            .{ .int = window_seconds },
-            .{ .int = now },
-            .{ .int = window_seconds },
-            .{ .int = now },
-        };
-        var rendered = try zent.sql_statement.render(driver.dialect(), self.allocator, upsert_sql, &args);
+        var rendered = try zent.sql_statement.renderArgs(driver.dialect(), self.allocator, upsert_sql, .{
+            scope, key, now, now, window_seconds, now, window_seconds, now,
+        });
         defer rendered.deinit(self.allocator);
         var rows = try driver.query(rendered.sql, rendered.args);
         defer rows.deinit();

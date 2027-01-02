@@ -43,15 +43,14 @@ pub const ScimStore = struct {
     }
 
     pub fn createToken(self: *ScimStore, tenant_id: i64, token_hash: []const u8, now: i64) !i64 {
-        var b = try self.client.scim_token.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("token_hash", token_hash);
-        _ = try b.setFieldValue("enabled", true);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, TokenInfo, &row, self.allocator);
+        var row = try crud.create(self.client.scim_token, .{
+            .tenant_id = tenant_id,
+            .token_hash = token_hash,
+            .enabled = true,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.scim_token.deinitRow(&row);
         return row.id;
     }
 
@@ -59,20 +58,14 @@ pub const ScimStore = struct {
     pub fn findByHash(self: *ScimStore, token_hash: []const u8) !?ScimTokenRow {
         const preds = self.client.scim_token.predicates;
         var e = (try crud.first(self.client.scim_token, .{preds.token_hashEQ(.{ .string = token_hash })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, TokenInfo, &e, self.allocator);
+        defer self.client.scim_token.deinitRow(&e);
         return try self.dupToken(e);
     }
 
     pub fn listTokensByTenant(self: *ScimStore, tenant_id: i64) ![]ScimTokenRow {
         const preds = self.client.scim_token.predicates;
-        var q = self.client.scim_token.Query();
-        defer q.deinit();
-        _ = try q.Where(.{preds.tenant_idEQ(.{ .int = tenant_id })});
-        var rows = try q.All();
-        defer {
-            for (rows.items) |*r| zent.codegen.deinitEntity(infos, TokenInfo, r, self.allocator);
-            rows.deinit();
-        }
+        var rows = try crud.all(self.client.scim_token, .{preds.tenant_idEQ(.{ .int = tenant_id })});
+        defer self.client.scim_token.deinitRows(&rows);
         var out = try std.ArrayList(ScimTokenRow).initCapacity(self.allocator, rows.items.len);
         errdefer {
             for (out.items) |r| r.free(self.allocator);
@@ -84,24 +77,14 @@ pub const ScimStore = struct {
 
     pub fn revokeTokenForTenant(self: *ScimStore, id: i64, tenant_id: i64, now: i64) !bool {
         const preds = self.client.scim_token.predicates;
-        var u = self.client.scim_token.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("enabled", false);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{
+        return (try crud.update(self.client.scim_token, .{ .enabled = false, .updated_at = now }, .{
             preds.idEQ(.{ .int = id }),
             preds.tenant_idEQ(.{ .int = tenant_id }),
-        });
-        return (try u.Save()) > 0;
+        })) > 0;
     }
 
     pub fn setEnabled(self: *ScimStore, id: i64, enabled: bool, now: i64) !void {
         const preds = self.client.scim_token.predicates;
-        var u = self.client.scim_token.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("enabled", enabled);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        _ = try crud.update(self.client.scim_token, .{ .enabled = enabled, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 };

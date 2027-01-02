@@ -168,19 +168,18 @@ pub const OrgStructStore = struct {
         signing_key_ref: []const u8,
         now: i64,
     ) !i64 {
-        var b = try self.client.instance.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("display_name", display_name);
-        _ = try b.setFieldValue("global_domain", global_domain);
-        _ = try b.setFieldValue("active", true);
-        _ = try b.setFieldValue("config_json", config_json);
-        _ = try b.setFieldValue("signing_key_ref", signing_key_ref);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, InstanceInfo, &row, self.allocator);
+        var row = try crud.create(self.client.instance, .{
+            .tenant_id = tenant_id,
+            .name = name,
+            .display_name = display_name,
+            .global_domain = global_domain,
+            .active = true,
+            .config_json = config_json,
+            .signing_key_ref = signing_key_ref,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.instance.deinitRow(&row);
         return row.id;
     }
 
@@ -189,13 +188,13 @@ pub const OrgStructStore = struct {
         const id_q = preds.idEQ(.{ .int = id });
         const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
         var e = (try crud.first(self.client.instance, .{zent.sql.And(&id_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, InstanceInfo, &e, self.allocator);
+        defer self.client.instance.deinitRow(&e);
         return try self.dupInstance(e);
     }
 
     pub fn getInstance(self: *OrgStructStore, id: i64) !?InstanceRow {
         var e = (try crud.get(self.client.instance, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, InstanceInfo, &e, self.allocator);
+        defer self.client.instance.deinitRow(&e);
         return try self.dupInstance(e);
     }
 
@@ -236,27 +235,21 @@ pub const OrgStructStore = struct {
         const preds = self.client.instance.predicates;
         const id_q = preds.idEQ(.{ .int = id });
         const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var u = self.client.instance.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("display_name", display_name);
-        _ = try u.setFieldValue("global_domain", global_domain);
-        _ = try u.setFieldValue("config_json", config_json);
-        _ = try u.setFieldValue("signing_key_ref", signing_key_ref);
-        _ = try u.setFieldValue("active", active);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{zent.sql.And(&id_q, &tenant_q)});
-        const affected = try u.Save();
-        return affected > 0;
+        return (try crud.update(self.client.instance, .{
+            .display_name = display_name,
+            .global_domain = global_domain,
+            .config_json = config_json,
+            .signing_key_ref = signing_key_ref,
+            .active = active,
+            .updated_at = now,
+        }, .{zent.sql.And(&id_q, &tenant_q)})) > 0;
     }
 
     pub fn deleteInstance(self: *OrgStructStore, id: i64, tenant_id: i64) !void {
         const preds = self.client.instance.predicates;
         const id_q = preds.idEQ(.{ .int = id });
         const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var d = self.client.instance.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{zent.sql.And(&id_q, &tenant_q)});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.instance, .{zent.sql.And(&id_q, &tenant_q)});
     }
 
     // ── Group ─────────────────────────────────────────────────
@@ -275,17 +268,16 @@ pub const OrgStructStore = struct {
     }
 
     pub fn createGroup(self: *OrgStructStore, tenant_id: i64, org_id: i64, name: []const u8, description: []const u8, now: i64) !i64 {
-        var b = try self.client.group.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("org_id", org_id);
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("description", description);
-        _ = try b.setFieldValue("active", true);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, GroupInfo, &row, self.allocator);
+        var row = try crud.create(self.client.group, .{
+            .tenant_id = tenant_id,
+            .org_id = org_id,
+            .name = name,
+            .description = description,
+            .active = true,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.group.deinitRow(&row);
         return row.id;
     }
 
@@ -294,13 +286,13 @@ pub const OrgStructStore = struct {
         const id_q = preds.idEQ(.{ .int = id });
         const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
         var e = (try crud.first(self.client.group, .{zent.sql.And(&id_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, GroupInfo, &e, self.allocator);
+        defer self.client.group.deinitRow(&e);
         return try self.dupGroup(e);
     }
 
     pub fn getGroup(self: *OrgStructStore, id: i64) !?GroupRow {
         var e = (try crud.get(self.client.group, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, GroupInfo, &e, self.allocator);
+        defer self.client.group.deinitRow(&e);
         return try self.dupGroup(e);
     }
 
@@ -343,15 +335,12 @@ pub const OrgStructStore = struct {
         const preds = self.client.group.predicates;
         const id_q = preds.idEQ(.{ .int = id });
         const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var u = self.client.group.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("name", name);
-        _ = try u.setFieldValue("description", description);
-        _ = try u.setFieldValue("active", active);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{zent.sql.And(&id_q, &tenant_q)});
-        const affected = try u.Save();
-        return affected > 0;
+        return (try crud.update(self.client.group, .{
+            .name = name,
+            .description = description,
+            .active = active,
+            .updated_at = now,
+        }, .{zent.sql.And(&id_q, &tenant_q)})) > 0;
     }
 
     pub fn deleteGroup(self: *OrgStructStore, id: i64, tenant_id: i64) !void {
@@ -361,10 +350,7 @@ pub const OrgStructStore = struct {
             const preds = tx.client.group.predicates;
             const id_q = preds.idEQ(.{ .int = id });
             const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-            var d = tx.client.group.Delete();
-            defer d.deinit();
-            _ = try d.Where(.{zent.sql.And(&id_q, &tenant_q)});
-            if ((try d.Exec()) == 0) {
+            if ((try crud.delete(tx.client.group, .{zent.sql.And(&id_q, &tenant_q)})) == 0) {
                 try tx.commit();
                 return;
             }
@@ -374,10 +360,7 @@ pub const OrgStructStore = struct {
             const mpreds = tx.client.group_member.predicates;
             const g_q = mpreds.group_idEQ(.{ .int = id });
             const t_q = mpreds.tenant_idEQ(.{ .int = tenant_id });
-            var md = tx.client.group_member.Delete();
-            defer md.deinit();
-            _ = try md.Where(.{zent.sql.And(&g_q, &t_q)});
-            _ = try md.Exec();
+            _ = try crud.delete(tx.client.group_member, .{zent.sql.And(&g_q, &t_q)});
         }
         try tx.commit();
     }
@@ -409,16 +392,15 @@ pub const OrgStructStore = struct {
         const existing = try self.findGroupMember(tenant_id, group_id, user_id);
         if (existing) |id| return id;
 
-        var b = try self.client.group_member.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("org_id", org_id);
-        _ = try b.setFieldValue("group_id", group_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, GroupMemberInfo, &row, self.allocator);
+        var row = try crud.create(self.client.group_member, .{
+            .tenant_id = tenant_id,
+            .org_id = org_id,
+            .group_id = group_id,
+            .user_id = user_id,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.group_member.deinitRow(&row);
         return row.id;
     }
 
@@ -430,7 +412,7 @@ pub const OrgStructStore = struct {
         const and1 = zent.sql.And(&tenant_q, &group_q);
         const and2 = zent.sql.And(&and1, &user_q);
         var e = (try crud.first(self.client.group_member, .{and2})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, GroupMemberInfo, &e, self.allocator);
+        defer self.client.group_member.deinitRow(&e);
         return e.id;
     }
 
@@ -438,8 +420,8 @@ pub const OrgStructStore = struct {
         const preds = self.client.group_member.predicates;
         const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
         const group_q = preds.group_idEQ(.{ .int = group_id });
-        const rows = try crud.all(self.client.group_member, .{zent.sql.And(&tenant_q, &group_q)});
-        defer zent.crud_helpers.deinitRows(infos, GroupMemberInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.group_member, .{zent.sql.And(&tenant_q, &group_q)});
+        defer self.client.group_member.deinitRows(&rows);
         var out = try self.allocator.alloc(GroupMemberRow, rows.items.len);
         for (rows.items, 0..) |e, i| out[i] = self.dupGroupMember(e);
         return .{ .items = out, .total = @intCast(out.len) };
@@ -452,10 +434,7 @@ pub const OrgStructStore = struct {
         const user_q = preds.user_idEQ(.{ .int = user_id });
         const and1 = zent.sql.And(&tenant_q, &group_q);
         const and2 = zent.sql.And(&and1, &user_q);
-        var d = self.client.group_member.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{and2});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.group_member, .{and2});
     }
 
     // ── Domain ────────────────────────────────────────────────
@@ -482,18 +461,17 @@ pub const OrgStructStore = struct {
         token_hash: []const u8,
         now: i64,
     ) !i64 {
-        var b = try self.client.domain.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("org_id", org_id);
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("verified", false);
-        _ = try b.setFieldValue("verification_token_hash", token_hash);
-        _ = try b.setFieldValue("verified_at", 0);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, DomainInfo, &row, self.allocator);
+        var row = try crud.create(self.client.domain, .{
+            .tenant_id = tenant_id,
+            .org_id = org_id,
+            .name = name,
+            .verified = false,
+            .verification_token_hash = token_hash,
+            .verified_at = 0,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.domain.deinitRow(&row);
         return row.id;
     }
 
@@ -502,13 +480,13 @@ pub const OrgStructStore = struct {
         const id_q = preds.idEQ(.{ .int = id });
         const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
         var e = (try crud.first(self.client.domain, .{zent.sql.And(&id_q, &tenant_q)})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, DomainInfo, &e, self.allocator);
+        defer self.client.domain.deinitRow(&e);
         return try self.dupDomain(e);
     }
 
     pub fn getDomain(self: *OrgStructStore, id: i64) !?DomainRow {
         var e = (try crud.get(self.client.domain, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, DomainInfo, &e, self.allocator);
+        defer self.client.domain.deinitRow(&e);
         return try self.dupDomain(e);
     }
 
@@ -545,23 +523,17 @@ pub const OrgStructStore = struct {
         const preds = self.client.domain.predicates;
         const id_q = preds.idEQ(.{ .int = id });
         const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var u = self.client.domain.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("verified", true);
-        _ = try u.setFieldValue("verified_at", now);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{zent.sql.And(&id_q, &tenant_q)});
-        const affected = try u.Save();
-        return affected > 0;
+        return (try crud.update(self.client.domain, .{
+            .verified = true,
+            .verified_at = now,
+            .updated_at = now,
+        }, .{zent.sql.And(&id_q, &tenant_q)})) > 0;
     }
 
     pub fn deleteDomain(self: *OrgStructStore, id: i64, tenant_id: i64) !void {
         const preds = self.client.domain.predicates;
         const id_q = preds.idEQ(.{ .int = id });
         const tenant_q = preds.tenant_idEQ(.{ .int = tenant_id });
-        var d = self.client.domain.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{zent.sql.And(&id_q, &tenant_q)});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.domain, .{zent.sql.And(&id_q, &tenant_q)});
     }
 };

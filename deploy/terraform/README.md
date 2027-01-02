@@ -9,7 +9,7 @@ roles) through the documented HTTP API using:
 
 > **Source of truth:** every path, field and envelope shape below is generated
 > from [`../../docs/openapi.yaml`](../../docs/openapi.yaml) (OpenAPI 3.1, API
-> version 0.5.2). Regenerate clients from the spec rather than hand-editing
+> version 0.5.3). Regenerate clients from the spec rather than hand-editing
 > generated code; see [`../../docs/sdk.md`](../../docs/sdk.md). Deeper IAM
 > semantics are in [`../../docs/iam.md`](../../docs/iam.md) and curl walkthroughs
 > in [`../../docs/api-examples.md`](../../docs/api-examples.md).

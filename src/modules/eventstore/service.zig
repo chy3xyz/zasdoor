@@ -68,17 +68,25 @@ pub const EventService = struct {
     }
 
     fn runProjection(self: *EventService, proj: Projection) !void {
-        var mark = self.store.getPosition(proj.name) catch 0;
+        const store_alloc = self.store.allocator;
+        var mark = self.store.getPosition(proj.name) catch |err| blk: {
+            std.log.warn("[eventstore] getPosition({s}) failed: {s}", .{ proj.name, @errorName(err) });
+            break :blk 0;
+        };
+        // Owned folded blob carried across batches (null = default "{}", never heap-freed).
+        var owned: ?[]const u8 = null;
+        defer if (owned) |b| self.allocator.free(b);
         const batch: usize = 100;
         while (true) {
-            const batch_events = self.store.eventsAfter(mark, batch) catch return;
+            const batch_events = self.store.eventsAfter(mark, batch) catch |err| {
+                std.log.warn("[eventstore] eventsAfter for {s} failed: {s}", .{ proj.name, @errorName(err) });
+                return;
+            };
             defer {
-                for (batch_events) |r| r.free(self.allocator);
-                self.allocator.free(batch_events);
+                for (batch_events) |r| r.free(store_alloc);
+                store_alloc.free(batch_events);
             }
             if (batch_events.len == 0) break;
-            // Owned projection blob (null = default "{}", never heap-freed).
-            var owned: ?[]const u8 = null;
             for (batch_events) |ev| {
                 const state_slice = owned orelse "{}";
                 const new_state = proj.run(self.allocator, self.store, state_slice, ev) catch continue;
@@ -88,8 +96,9 @@ pub const EventService = struct {
                 }
                 mark = ev.id;
             }
-            self.store.setPosition(proj.name, mark, self.now()) catch {};
-            if (owned) |b| self.allocator.free(b);
+            self.store.setPosition(proj.name, mark, self.now()) catch |err| {
+                std.log.warn("[eventstore] setPosition({s}) failed: {s}", .{ proj.name, @errorName(err) });
+            };
             if (batch_events.len < batch) break;
         }
     }

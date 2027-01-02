@@ -142,11 +142,21 @@ main.zig:158-168);不要在模块内直接 `@import` 其他模块的 store 单�
 | 存在性 | `crud.exists(accessor, preds)` | upsert 前判断 |
 | 计数 | `crud.count(accessor, preds)` | 仪表盘统计 |
 | 列表 | `crud.all(accessor, preds)` | 全量小表 |
+| 结构体插入 | `crud.create(accessor, .{ .f = v, ... })` | `crud.create(client.order, .{ .code = c, .status = 0 })` |
+| 固定字段更新 | `crud.update(accessor, .{ .f = v }, preds)` | 返回匹配行数(内置 MySQL matched-rows 回查);`!bool` 判 `> 0` |
+| 按条件删除 | `crud.delete(accessor, preds)` | 替代 `Delete`+`Where`+`Exec` 样板;事务内用 `tx.client.x` |
 | 分页+排序 | `crud.paginatedWithOptions(accessor, preds, opts, page, size)` | 见 §3.2 |
-| 原子增减 | `crud.increment(accessor, "col", delta, preds)` | token_version、余额 |
+| 纯原子增减 | `crud.increment(accessor, "col", delta, preds)` | 不附带其它列时;需显式写同一 `now` 的 `updated_at` 时保留 `setExprArgs` |
 | 事务 | `beginTx`(见 §3.4) | 多步写 |
 
-统一在 `persistence.zig` 顶部 `const crud = zent.crud_helpers;`。
+统一在 `persistence.zig` 顶部 `const crud = zent.crud_helpers;`。**避免手搓样板**:
+不要为单表固定字段写操作展开一长串 `_ = try b.setFieldValue(...)` / `_ = try d.Exec()`
+(全仓持久化层已按此收敛);也不要连续多次 `_ = try q.Where(...)` 拼同一个条件集。
+必须用 builder 的场景(如条件可选补丁、列投影、`paged`/`SumOrZero`/`BulkInsert`):
+无条件多字段用 `try u.setFields(.{...})`(`!void`,不要 `_ = try`),**可选 `?T` 条件字段
+(`null` 表示不改)必须留在 `if (x) |v| _ = try u.setFieldValue(...)` 里**,不能塞进
+`setFields`/`crud.update` 的结构体(`null` 会写 SQL NULL)。同一 `Query` 的固定多谓词合并
+成一次 `q.Where(.{ p1, p2 })` 或动态 `preds_buf` slice;动态选项可用 `q.apply(QueryOptions{...})`。
 
 ### 3.2 分页与可选谓词
 
@@ -178,15 +188,21 @@ main.zig:158-168);不要在模块内直接 `@import` 其他模块的 store 单�
 
 - zent 结果全部是 **owned**:`first/get/latest` 返回的实体、`All/paginated`
   的 items 都要释放;字符串字段来自 store 的 allocator。
-- 释放方式:`zent.codegen.deinitEntity(infos, XInfo, &entity, store.allocator)`
-  (实体);`result.deinit(infos, XInfo, allocator)`(PageResult)。
+- 释放方式(推荐简写):由 `self.client.x`(`crud.get`/`crud.first`/`crud.create`/
+  `q.First()`/`q.All()`/`crud.all` 同源)产出的实体用 `defer self.client.x.deinitRow(&entity);`,
+  `All()` 列表用 `var rows = ...; defer self.client.x.deinitRows(&rows);`(内部就是
+  用 client allocator 调 `deinitEntity`/`deinitEntityList` 并释放 list,不用手抄 `infos, XInfo`)。
+  需要显式指定 allocator 时仍可用 `zent.codegen.deinitEntity(infos, XInfo, &entity, store.allocator)`;
+  `PageResult` 用 `result.deinit(infos, XInfo, allocator)`;`paged()` 用 `result.deinit()`。
+  **注意**:`deinitRow`/`deinitRowWith` 要配对——`client.x.deinitRow` 只用于该 client(或其同
+  allocator 的 `tx.client`)产出的行;外部 allocator `dup` 出来的行用 `deinitRowWith(allocator, &e)`。
 - 本项目约定:persistence 层 `dupXxx(entity) → Row`(Row 自带
   `free(allocator)`),api 层只操作 Row;**Row 的 free 必须用 store 的
   allocator**,绝不能用 per-request arena(`ctx.allocator`)释放 gpa 分配
   ——Zig 0.17 的 arena free 是 no-op,会导致泄漏(本项目曾踩过,
   见 src/middleware/auth.zig 修复记录)。
-- `crud.first` 的结果必须 `var` 声明 + `|*entity|` 捕获,`const` 会被
-  `deinitEntity` 在编译期拒绝。
+- 需要取地址释放(`&entity`)的 `crud.first`/`crud.get` 结果必须 `var` 声明
+  (`if (existing) |*e|` 指针捕获后则传 `e` 给 `deinitRow(e)`),`const` 会被编译期拒绝。
 
 ### 3.4 多步写必须开事务
 
@@ -247,10 +263,13 @@ try tx.commit();
     它**不走** builder 的租户/隐私拦截器——租户表必须套 `zent.scope.forClient` +
     `withClause`/`writeClause`(注意 `.arg_index` 或 `.marker = .question` 对齐已有参数),
     或对确有必要的目录/诊断 SQL 标注 `// zent-scope: pass-through <原因>`。
-  - 跨方言占位符统一写 `?` 模板,用 `zent.sql_statement.render(dialect, alloc, tmpl, args)`
-    渲染:自动把 PG 转 `$N`、拒绝混用 `$n` 与 `?`(`error.MixedPlaceholders`)、核对占位符数与
-    `args.len`(`error.ParamCountMismatch`);返回 `Rendered` 用 `defer r.deinit(allocator)`
-    释放。不要手工维护 `if (dialect == .postgres) translate...` 分支。SET 原子自增用
+  - 跨方言占位符统一写 `?` 模板:已构造 `[]const Value` 用 `zent.sql_statement.render(dialect, alloc, tmpl, args)`;
+    裸 Zig 值/可空值元组(`?T` 的 `null` 自动转 SQL NULL)用 **`zent.sql_statement.renderArgs`**(见
+    `services/rate_limit_db.zig`),自动把 PG 转 `$N`、拒绝混用 `$n` 与 `?`、核对占位符数与
+    参数个数;返回 `Rendered` 用 `defer r.deinit(allocator)` 释放(`renderArgs` 的 `args` 切片也会一并释放,
+    字符串仍是借用)。不要手工维护 `if (dialect == .postgres) translate...` 分支,也不要手工
+    `render` 拼接 `withClause` 而忘了给 `forClient` 传 `.arg_index = head_args.len + 1` 导致 PG `$1` 撞号
+    (需要 scope 拼接时用 `zent.scope.renderScoped`)。SET 原子自增用
     `Update().setExprArgs("col", "col + ?", args)`(内部 `b.arg` 按方言编号)。
   - 遍历结果集:每个 `while (rows.next())` 或取单行后都要检查 `if (rows.nextError()) |e| return e;`
     (`next() == null` 可能是出错中断,先查 `nextError` 再按未命中处理);`Row.getText` 是借用视图,
@@ -261,12 +280,22 @@ try tx.commit();
 
 - **`q.paged(page, page_size)` vs `crud.paginatedWithOptions`**:
   `paginatedWithOptions` 内部执行独立的 `Count()` + `All()` = **2 次数据库往返**,
-  需要排序列白名单校验时用 `crud.paginatedWithOptions(..., .{ .sort_col = ... })`。
-  单表、无 join/group/distinct 的分页用 `try q.paged(page, page_size)` 只要
-  **1 次往返**(把 `COUNT(*) OVER()` 折进分页 SQL;不符合窗口条件的形状回退
-  2 次查询),返回 `PagedResult`:行在 `result.items.items`、总数在
-  `result.total`,释放只调 `var res = ...; defer res.deinit();`(**不要**再对
-  每行手动 `deinitEntity`)。
+  且只支持单列 `ORDER BY`。单表、无 join/group/distinct 的分页优先用
+  `try q.paged(page, if (page_size == 0) 10 else page_size)`(与 `paginatedWithOptions`
+  的 `page_size=0→10` 默认值保持一致):只要 **1 次往返**(窗口 `COUNT(*) OVER()`,
+  不符合窗口条件的形状回退 2 次查询),返回 `PagedResult`:行在 `result.items.items`、
+  总数在 `result.total`,释放只调 `var res = ...; defer res.deinit();`(**不要**再对
+  每行手动 `deinitEntity`)。调用方排序列仍须先过白名单再拼进 `OrderBy`。
+- **分页必须有唯一 tiebreaker(zent v1.3.0 明确规范)**:`paged()` **不会**自动加
+  `ORDER BY`,分页查询必须有显式 `ORDER BY` 且**最后一个排序键是 `id` 等唯一列**
+  (`OrderBy(&.{ OrderDesc("created_at"), OrderDesc("id") })`)。`created_at`/`updated_at`
+  是秒级时间戳、业务列(如 `name`)也可重复,只靠它们排序跨页会重复或漏行。动态键
+  白名单回退与方向校验后再追加以 `id` 收尾的排序键。
+- **单行写用 `SaveOne()`/`ExecOne()`(zent v1.3.0)**:期望按 PK/条件恰好命中一行且方法
+  返回 `!void` 时,用 `try u.SaveOne()` / `try d.ExecOne()`(0 行 `error.NotFound`、>1 行
+  `error.NotSingular`、行数未知 `error.RowsAffectedUnknown`;内部同样处理 MySQL
+  matched-rows 回查),不要用 `_ = try u.Save()` 让 0 行静默成功。批量更新和靠影响行数做
+  CAS 冲突判断(`bool` 返回)的方法继续用 `crud.update`/`crud.delete` 判返回值。
 
 ---
 
@@ -280,6 +309,11 @@ try tx.commit();
   `tokenVersionGuard` + `getTokenVersion` 列投影,不要拉全行。
 - **敏感列投影**:只需个别列(密码哈希、token_version)时用
   `q.Select(&.{"col"})`,不要 `getById` 拉全行。
+- **`.Sensitive()` 不会阻止 JSON 泄漏(zent v1.3.0 强调)**:它只脱敏查询日志参数与
+  实体 `format`;把 entity 直接交给 `std.json` / `ctx.json` / `ctx.jsonStruct` 仍会把
+  密码哈希、`token_hash` 等原样输出。对外一律返回剔除敏感列的 DTO(本仓库 `*Dto`/`toDto`
+  约定),或确需序列化实体时用 `try client.<entity>.toMaskedJson(allocator, &e)`。
+  加密密钥/随机 nonce 等熵源直接用 `std.Io.randomSecure(io, buf)`,禁止时间戳/指针种子喂 PRNG。
 - **乐观锁**:条件更新(如任务 claim)必须检查影响行数:
 
   ```zig
@@ -380,6 +414,7 @@ try tx.commit();
 | 升级依赖后缓存假象 | `--summary all` / 换 global cache 验证真实编译 |
 | 敏感列全行读出 | `q.Select` 列投影 |
 | 循环逐条写 | `IN (...)` 批量 UPDATE / `BulkInsert`(`batchCreate` 是 N 次单插) |
+| 手搓 `_ = try` CRUD builder 链 | 单表固定字段用 `crud.create/update/delete`;释放用 `client.x.deinitRow`/`deinitRows`;条件可选字段保留 `if`+`setFieldValue` |
 | 服务端外呼未校验 | 写入口 + 出站前过 `url_guard`(SSRF 基线) |
 | handler 静默 return | 返回 error,交 dispatcher 记 last_error 重试 |
 | 跨分配器 free | 用产出者的 allocator(见 `freeSession`) |

@@ -7,6 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3] - 2027-01-02
+
+### Changed
+
+- **Upstream dependency upgrade**: zmodu v0.47.0 -> v0.48.0 and zent
+  v1.2.1 -> v1.3.0 (non-breaking). Verified with the v0.48.0 CLI (`zmodu verify`,
+  `zmodu audit`, `zmodu harden` — blocking findings lowered from 18 to 1 via
+  upstream superadmin-guard advisories, replacing AI key-encryption nonce
+  generation with OS CSPRNG `std.Io.randomSecure`, and documented inline
+  exemptions on six verified false-positive tenant-identity heuristics).
+- **Pagination and write best practices (zent 1.3.0)**: all OFFSET paginations
+  now include an `id` unique tiebreaker in `ORDER BY` (`paged()` adds no implicit
+  order; second-granularity `created_at`/`updated_at` or repeated `name` sorts
+  could otherwise duplicate/skip rows across pages). Seven `paginatedWithOptions`
+  callers on non-unique sort columns switched to `Query` + two-key `OrderBy` +
+  `q.paged()` (one round trip instead of `Count()` + `All()`, identical return
+  shapes and `page_size=0 -> 10` default). `UserStore.updateAdminUser` uses
+  `SaveOne()` (`error.NotFound` instead of silent zero-row success) and typed
+  `setFieldValue`. Rate limiter upsert uses `zent.sql_statement.renderArgs`.
+  Updated `docs/development-guide.md` (`SaveOne`, tiebreakers, `renderArgs`,
+  `renderScoped` note, `.Sensitive()` serialization rule).
+- **Simplified SQL persistence boilerplate with `crud_helpers`**: across the
+  module `persistence.zig` files (~730 `_ = try` builder sites reduced to ~100),
+  replaced repetitive `Create`/`Update`/`Delete`/`Query` + `defer deinit` +
+  `setFieldValue`/`Where` chains with `crud.create`, `crud.update` (returns
+  matched rows and handles MySQL matched-vs-changed fallback internally),
+  `crud.delete`, and `client.x.deinitRow` / `client.x.deinitRows`. Public store
+  signatures, CAS single-statement semantics, transaction boundaries,
+  explicit `now` timestamps and allocator ownership are unchanged; conditional
+  `?T` optional patches keep `if` + `setFieldValue` so `null` is never written
+  by accident. Added round-trip tests activating 9 previously unreferenced
+  store helper methods (209 tests total). Updated `docs/development-guide.md`
+  §3.1 / §3.3 to document the simplified idioms (215 unit tests total).
+- **Service layer SQL boundary**: the only module service code issuing SQL
+  directly — `eventstore/service_user_snapshot.zig` (`getSnapshot` / `saveBlob`
+  on `projection_state`) — now delegates to new `EventStore.getProjectionBlob`
+  / `upsertProjectionBlob` methods in `eventstore/persistence.zig` (update-first
+  `crud.update` with insert fallback instead of a pre-read `crud.first`).
+  Module `service*.zig` files now contain zero direct SQL calls. Added a
+  service-layer boundary check (`service*.zig` SQL-free) and CI `lint-size` /
+  `lint-fmt` gates (`db_link.zig` included in `zig fmt --check`).
+
+### Fixed
+
+- **CI and Release workflow failures**: added missing barrel re-exports in
+  `web/src/api/mfa/index.ts` (`deleteIdp`, `updateIdp`, `listPublicIdps`,
+  `startIdpLogin`) and `web/src/api/auth/index.ts` (`exchangeSamlTicket` plus
+  request/result types) that caused `tsc --noEmit` TS2305 errors in the CI
+  Frontend job. Verified locally with `typecheck` (0 errors), `vitest` (38/38)
+  and `rsbuild build`. For the Linux backend header conflict
+  (`-isystem` vs `-I` on `/usr/include/postgresql`), `db_link.zig` now passes
+  `use_pkg_config = .no` to `linkSystemLibrary` (matching zmodu's shared
+  `db_link` fix) so pkg-config cannot inject a duplicate `-I` alongside our
+  explicit `addSystemIncludePath` and library paths.
+- **`CacheService.getOrSet` mixed ownership / leak**: the helper previously
+  returned a cache-owned borrowed slice on hit and a fresh loader-allocated
+  slice on miss (leaking the cache's copy allocation in `set`). It now takes an
+  explicit `allocator` and returns a caller-owned slice on both paths, with
+  `errdefer` cleanup; unit test asserts loader runs once and 0 leaks.
+- **Event projection stream draining and allocator pairing**: `EventStore.eventsAfter`
+  previously returned an empty slice whenever more than `limit` rows were pending
+  and ran an unordered `crud.all` with no SQL `LIMIT` — stalling projection workers
+  forever once backlog exceeded their batch size (100). It now runs a single
+  `WHERE id > ? ORDER BY id ASC LIMIT ?` query and always returns up to `limit`
+  events. `replayAll` and `runProjection` now release store-produced event rows
+  with `store.allocator` (the producer allocator) rather than caller/service
+  allocators; `runProjection` also carries folded state across batches and logs
+  cursor/fetch DB errors instead of silently swallowing them.
+
 ## [0.5.2] - 2026-12-30
 
 ### Changed

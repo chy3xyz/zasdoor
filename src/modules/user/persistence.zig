@@ -139,46 +139,39 @@ pub const UserStore = struct {
         token_version: i64,
         now: i64,
     ) !i64 {
-        var b = try self.client.user.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("name", name);
-        _ = try b.setFieldValue("email", email);
-        _ = try b.setFieldValue("password", password_hash);
-        _ = try b.setFieldValue("verified", verified);
-        _ = try b.setFieldValue("admin", admin);
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("token_version", token_version);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, UserInfo, &row, self.allocator);
+        var row = try crud.create(self.client.user, .{
+            .name = name,
+            .email = email,
+            .password = password_hash,
+            .verified = verified,
+            .admin = admin,
+            .tenant_id = tenant_id,
+            .token_version = token_version,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.user.deinitRow(&row);
         return row.id;
     }
 
     /// zent.crud_helpers.get — 按主键查单行,生命周期由 helper 处理。
     pub fn getUserById(self: *UserStore, id: i64) !?UserRow {
         var entity = (try crud.get(self.client.user, id)) orelse return null;
-        defer zent.codegen.deinitEntity(infos, UserInfo, &entity, self.allocator);
+        defer self.client.user.deinitRow(&entity);
         return try self.dupUser(entity);
     }
 
     pub fn getUserByEmail(self: *UserStore, email: []const u8) !?UserRow {
         const preds = self.client.user.predicates;
         var entity = (try crud.first(self.client.user, .{preds.emailEQ(.{ .string = email })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, UserInfo, &entity, self.allocator);
+        defer self.client.user.deinitRow(&entity);
         return try self.dupUser(entity);
     }
 
     /// Set the optional contact fields (OIDC phone / address scopes).
     pub fn updateContact(self: *UserStore, id: i64, phone: []const u8, address: []const u8, now: i64) !void {
         const preds = self.client.user.predicates;
-        var u = self.client.user.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("phone", phone);
-        _ = try u.setFieldValue("address", address);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        _ = try crud.update(self.client.user, .{ .phone = phone, .address = address, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 
     /// Fetch the stored password hash for a user (sensitive field is not in UserRow).
@@ -189,12 +182,12 @@ pub const UserStore = struct {
         _ = try q.Where(.{preds.idEQ(.{ .int = id })});
         _ = q.Select(&.{"password"});
         var entity = (try q.First()) orelse return null;
-        defer zent.codegen.deinitEntity(infos, UserInfo, &entity, self.allocator);
+        defer self.client.user.deinitRow(&entity);
         return try self.allocator.dupe(u8, entity.password);
     }
 
     pub fn listUsers(self: *UserStore, page: usize, page_size: usize, keyword: ?[]const u8, tenant_id: ?i64, sort_col: ?[]const u8, sort_desc: bool) !UserListResult {
-        // zent v0.29.7:Where 支持动态 []sql.Predicate — 可选谓词(含 keyword OR)交给 paginatedWithOptions。
+        // 可选谓词(含 keyword OR)走动态 slice；排序追加 id tiebreaker 保证分页稳定。
         const preds = self.client.user.predicates;
         var preds_buf: [2]zent.sql.Predicate = undefined;
         var n_preds: usize = 0;
@@ -227,9 +220,9 @@ pub const UserStore = struct {
         defer q.deinit();
         if (n_preds > 0) _ = try q.Where(preds_buf[0..n_preds]);
         if (sort_desc_b) {
-            _ = try q.OrderBy(&.{zent.sql.OrderDesc(sort_col_name)});
+            _ = try q.OrderBy(&.{ zent.sql.OrderDesc(sort_col_name), zent.sql.OrderDesc("id") });
         } else {
-            _ = try q.OrderBy(&.{zent.sql.OrderAsc(sort_col_name)});
+            _ = try q.OrderBy(&.{ zent.sql.OrderAsc(sort_col_name), zent.sql.OrderAsc("id") });
         }
         var result = try q.paged(page, if (page_size == 0) 10 else page_size);
         defer result.deinit();
@@ -250,34 +243,18 @@ pub const UserStore = struct {
     /// Update a user's name/email/profile fields. Sensitive updates are
     /// separate methods.
     pub fn updateProfile(self: *UserStore, id: i64, name: []const u8, email: []const u8, now: i64) !void {
-        var upd = self.client.user.Update();
-        defer upd.deinit();
-        _ = try upd.set("name", .{ .string = name });
-        _ = try upd.set("email", .{ .string = email });
-        _ = try upd.setFieldValue("updated_at", now);
         const preds = self.client.user.predicates;
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Save();
+        _ = try crud.update(self.client.user, .{ .name = name, .email = email, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 
     pub fn setVerified(self: *UserStore, id: i64, verified: bool, now: i64) !void {
-        var upd = self.client.user.Update();
-        defer upd.deinit();
-        _ = try upd.setFieldValue("verified", verified);
-        _ = try upd.setFieldValue("updated_at", now);
         const preds = self.client.user.predicates;
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Save();
+        _ = try crud.update(self.client.user, .{ .verified = verified, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 
     pub fn setAdmin(self: *UserStore, id: i64, admin: bool, now: i64) !void {
-        var upd = self.client.user.Update();
-        defer upd.deinit();
-        _ = try upd.setFieldValue("admin", admin);
-        _ = try upd.setFieldValue("updated_at", now);
         const preds = self.client.user.predicates;
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Save();
+        _ = try crud.update(self.client.user, .{ .admin = admin, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 
     /// Admin user update in one conditional statement: only non-null fields
@@ -286,14 +263,14 @@ pub const UserStore = struct {
         if (name == null and email == null and verified == null and admin == null) return;
         var upd = self.client.user.Update();
         defer upd.deinit();
-        if (name) |n| _ = try upd.set("name", .{ .string = n });
-        if (email) |e| _ = try upd.set("email", .{ .string = e });
+        if (name) |n| _ = try upd.setFieldValue("name", n);
+        if (email) |e| _ = try upd.setFieldValue("email", e);
         if (verified) |v| _ = try upd.setFieldValue("verified", v);
         if (admin) |a| _ = try upd.setFieldValue("admin", a);
-        _ = try upd.setFieldValue("updated_at", now);
+        try upd.setFields(.{ .updated_at = now });
         const preds = self.client.user.predicates;
         _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Save();
+        try upd.SaveOne();
         if (self.cache) |c| {
             var kbuf: [32]u8 = undefined;
             _ = c.remove(tokenVersionCacheKey(&kbuf, id));
@@ -301,13 +278,8 @@ pub const UserStore = struct {
     }
 
     pub fn setPasswordHash(self: *UserStore, id: i64, password_hash: []const u8, now: i64) !void {
-        var upd = self.client.user.Update();
-        defer upd.deinit();
-        _ = try upd.set("password", .{ .string = password_hash });
-        _ = try upd.setFieldValue("updated_at", now);
         const preds = self.client.user.predicates;
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Save();
+        _ = try crud.update(self.client.user, .{ .password = password_hash, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 
     pub fn freeList(self: *UserStore, result: *UserListResult) void {
@@ -316,22 +288,18 @@ pub const UserStore = struct {
 
     pub fn deleteUser(self: *UserStore, id: i64) !void {
         const preds = self.client.user.predicates;
-        var d = self.client.user.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.user, .{preds.idEQ(.{ .int = id })});
     }
 
     // ── PasswordToken ──────────────────────────────────────────────
 
     pub fn createPasswordToken(self: *UserStore, user_id: i64, token_hash: []const u8, now: i64) !i64 {
-        var b = try self.client.password_token.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("token", token_hash);
-        _ = try b.setFieldValue("created_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, PasswordTokenInfo, &row, self.allocator);
+        var row = try crud.create(self.client.password_token, .{
+            .user_id = user_id,
+            .token = token_hash,
+            .created_at = now,
+        });
+        defer self.client.password_token.deinitRow(&row);
         return row.id;
     }
 
@@ -340,11 +308,10 @@ pub const UserStore = struct {
     pub fn deleteExpiredPasswordTokens(self: *UserStore, user_id: i64, now: i64, max_age: i64) !void {
         const preds = self.client.password_token.predicates;
         const cutoff = now - max_age;
-        var d = self.client.password_token.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.user_idEQ(.{ .int = user_id })});
-        _ = try d.Where(.{preds.created_atLT(.{ .int = cutoff })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.password_token, .{
+            preds.user_idEQ(.{ .int = user_id }),
+            preds.created_atLT(.{ .int = cutoff }),
+        });
     }
 
     /// Find the most recent password token for a user, if any.
@@ -352,7 +319,7 @@ pub const UserStore = struct {
     pub fn getLatestPasswordToken(self: *UserStore, user_id: i64) !?PasswordTokenRow {
         const preds = self.client.password_token.predicates;
         var entity = (try crud.latest(self.client.password_token, .{preds.user_idEQ(.{ .int = user_id })}, "created_at")) orelse return null;
-        defer zent.codegen.deinitEntity(infos, PasswordTokenInfo, &entity, self.allocator);
+        defer self.client.password_token.deinitRow(&entity);
         const token_dup = try self.allocator.dupe(u8, entity.token);
         return .{
             .id = entity.id,
@@ -364,22 +331,18 @@ pub const UserStore = struct {
 
     pub fn deleteTokensForUser(self: *UserStore, user_id: i64) !void {
         const preds = self.client.password_token.predicates;
-        var d = self.client.password_token.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.user_idEQ(.{ .int = user_id })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.password_token, .{preds.user_idEQ(.{ .int = user_id })});
     }
 
     // ── EmailVerification ─────────────────────────────────────────
 
     pub fn createEmailVerification(self: *UserStore, user_id: i64, token_hash: []const u8, now: i64) !i64 {
-        var b = try self.client.email_verification.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("token", token_hash);
-        _ = try b.setFieldValue("created_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, EmailVerificationInfo, &row, self.allocator);
+        var row = try crud.create(self.client.email_verification, .{
+            .user_id = user_id,
+            .token = token_hash,
+            .created_at = now,
+        });
+        defer self.client.email_verification.deinitRow(&row);
         return row.id;
     }
 
@@ -399,7 +362,7 @@ pub const UserStore = struct {
     pub fn getLatestEmailVerification(self: *UserStore, user_id: i64) !?EmailVerificationRow {
         const preds = self.client.email_verification.predicates;
         var entity = (try crud.latest(self.client.email_verification, .{preds.user_idEQ(.{ .int = user_id })}, "created_at")) orelse return null;
-        defer zent.codegen.deinitEntity(infos, EmailVerificationInfo, &entity, self.allocator);
+        defer self.client.email_verification.deinitRow(&entity);
         const token_dup = try self.allocator.dupe(u8, entity.token);
         return .{
             .id = entity.id,
@@ -411,10 +374,7 @@ pub const UserStore = struct {
 
     pub fn deleteEmailVerificationsForUser(self: *UserStore, user_id: i64) !void {
         const preds = self.client.email_verification.predicates;
-        var d = self.client.email_verification.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.user_idEQ(.{ .int = user_id })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.email_verification, .{preds.user_idEQ(.{ .int = user_id })});
     }
 
     /// Consume the specific verification token row and mark the user verified
@@ -425,26 +385,18 @@ pub const UserStore = struct {
         defer tx.deinit();
         {
             const tpreds = tx.client.email_verification.predicates;
-            var d = tx.client.email_verification.Delete();
-            defer d.deinit();
-            _ = try d.Where(.{ tpreds.idEQ(.{ .int = token_id }), tpreds.user_idEQ(.{ .int = user_id }) });
-            if ((try d.Exec()) == 0) return false;
+            if ((try crud.delete(tx.client.email_verification, .{
+                tpreds.idEQ(.{ .int = token_id }),
+                tpreds.user_idEQ(.{ .int = user_id }),
+            })) == 0) return false;
         }
         {
             const tpreds = tx.client.email_verification.predicates;
-            var d = tx.client.email_verification.Delete();
-            defer d.deinit();
-            _ = try d.Where(.{tpreds.user_idEQ(.{ .int = user_id })});
-            _ = try d.Exec();
+            _ = try crud.delete(tx.client.email_verification, .{tpreds.user_idEQ(.{ .int = user_id })});
         }
         {
             const upreds = tx.client.user.predicates;
-            var upd = tx.client.user.Update();
-            defer upd.deinit();
-            _ = try upd.setFieldValue("verified", true);
-            _ = try upd.setFieldValue("updated_at", now);
-            _ = try upd.Where(.{upreds.idEQ(.{ .int = user_id })});
-            if ((try upd.Save()) == 0) return false;
+            if ((try crud.update(tx.client.user, .{ .verified = true, .updated_at = now }, .{upreds.idEQ(.{ .int = user_id })})) == 0) return false;
         }
         try tx.commit();
         return true;
@@ -453,11 +405,10 @@ pub const UserStore = struct {
     pub fn deleteExpiredEmailVerifications(self: *UserStore, user_id: i64, now: i64, max_age: i64) !void {
         const preds = self.client.email_verification.predicates;
         const cutoff = now - max_age;
-        var d = self.client.email_verification.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.user_idEQ(.{ .int = user_id })});
-        _ = try d.Where(.{preds.created_atLT(.{ .int = cutoff })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.email_verification, .{
+            preds.user_idEQ(.{ .int = user_id }),
+            preds.created_atLT(.{ .int = cutoff }),
+        });
     }
 
     /// Password change made atomic: hash update + clearing all of the user's
@@ -469,19 +420,12 @@ pub const UserStore = struct {
         defer tx.deinit();
         {
             const upreds = tx.client.user.predicates;
-            var upd = tx.client.user.Update();
-            defer upd.deinit();
-            _ = try upd.set("password", .{ .string = password_hash });
-            _ = try upd.setFieldValue("updated_at", now);
-            _ = try upd.Where(.{upreds.idEQ(.{ .int = id })});
-            if ((try upd.Save()) == 0) return error.UserNotFound; // defer -> ROLLBACK
+            if ((try crud.update(tx.client.user, .{ .password = password_hash, .updated_at = now }, .{upreds.idEQ(.{ .int = id })})) == 0)
+                return error.UserNotFound; // defer -> ROLLBACK
         }
         {
             const tpreds = tx.client.password_token.predicates;
-            var d = tx.client.password_token.Delete();
-            defer d.deinit();
-            _ = try d.Where(.{tpreds.user_idEQ(.{ .int = id })});
-            _ = try d.Exec();
+            _ = try crud.delete(tx.client.password_token, .{tpreds.user_idEQ(.{ .int = id })});
         }
         try tx.commit();
     }
@@ -490,27 +434,21 @@ pub const UserStore = struct {
     pub fn purgeExpiredPasswordTokens(self: *UserStore, now: i64, max_age: i64) !usize {
         const preds = self.client.password_token.predicates;
         const cutoff = now - max_age;
-        var d = self.client.password_token.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.created_atLT(.{ .int = cutoff })});
-        return try d.Exec();
+        return try crud.delete(self.client.password_token, .{preds.created_atLT(.{ .int = cutoff })});
     }
 
     /// Global sweep (cron): remove every expired email-verification token.
     pub fn purgeExpiredEmailVerifications(self: *UserStore, now: i64, max_age: i64) !usize {
         const preds = self.client.email_verification.predicates;
         const cutoff = now - max_age;
-        var d = self.client.email_verification.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.created_atLT(.{ .int = cutoff })});
-        return try d.Exec();
+        return try crud.delete(self.client.email_verification, .{preds.created_atLT(.{ .int = cutoff })});
     }
     // ── Failed-login lockout (shared across instances) ───────
 
     pub fn getLoginAttempt(self: *UserStore, key: []const u8) !?LoginAttemptRow {
         const preds = self.client.login_attempt.predicates;
         var e = (try crud.first(self.client.login_attempt, .{preds.lock_keyEQ(.{ .string = key })})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, LoginAttemptInfo, &e, self.allocator);
+        defer self.client.login_attempt.deinitRow(&e);
         return .{
             .lock_key = try self.allocator.dupe(u8, e.lock_key),
             .failures = e.failures,
@@ -536,7 +474,7 @@ pub const UserStore = struct {
         const key_q = preds.lock_keyEQ(.{ .string = key });
         var existing = try crud.first(tx.client.login_attempt, .{key_q});
         if (existing) |*e| {
-            defer zent.codegen.deinitEntity(infos, LoginAttemptInfo, e, self.allocator);
+            defer tx.client.login_attempt.deinitRow(e);
             var failures: i64 = e.failures;
             var window_start: i64 = e.window_start;
             var locked_until: i64 = e.locked_until;
@@ -552,44 +490,35 @@ pub const UserStore = struct {
                 failures += 1;
                 if (failures >= @as(i64, max_failures)) locked_until = now + lockout_seconds;
             }
-            var u = tx.client.login_attempt.Update();
-            defer u.deinit();
-            _ = try u.setFieldValue("failures", failures);
-            _ = try u.setFieldValue("window_start", window_start);
-            _ = try u.setFieldValue("locked_until", locked_until);
-            _ = try u.setFieldValue("updated_at", now);
-            _ = try u.Where(.{key_q});
-            _ = try u.Save();
+            _ = try crud.update(tx.client.login_attempt, .{
+                .failures = failures,
+                .window_start = window_start,
+                .locked_until = locked_until,
+                .updated_at = now,
+            }, .{key_q});
         } else {
-            var b = try tx.client.login_attempt.Create();
-            defer b.deinit();
-            _ = try b.setFieldValue("lock_key", key);
-            _ = try b.setFieldValue("failures", 1);
-            _ = try b.setFieldValue("window_start", now);
-            _ = try b.setFieldValue("locked_until", if (max_failures <= 1) now + lockout_seconds else 0);
-            _ = try b.setFieldValue("created_at", now);
-            _ = try b.setFieldValue("updated_at", now);
-            var row = try b.Save();
-            defer zent.codegen.deinitEntity(infos, LoginAttemptInfo, &row, self.allocator);
+            var row = try crud.create(tx.client.login_attempt, .{
+                .lock_key = key,
+                .failures = 1,
+                .window_start = now,
+                .locked_until = if (max_failures <= 1) now + lockout_seconds else 0,
+                .created_at = now,
+                .updated_at = now,
+            });
+            defer tx.client.login_attempt.deinitRow(&row);
         }
         try tx.commit();
     }
 
     pub fn clearLoginFailure(self: *UserStore, key: []const u8) !void {
         const preds = self.client.login_attempt.predicates;
-        var d = self.client.login_attempt.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.lock_keyEQ(.{ .string = key })});
-        _ = try d.Exec();
+        _ = try crud.delete(self.client.login_attempt, .{preds.lock_keyEQ(.{ .string = key })});
     }
 
     /// Global sweep (cron): drop lockout rows untouched for the given age.
     pub fn purgeStaleLoginAttempts(self: *UserStore, now: i64, max_age: i64) !usize {
         const preds = self.client.login_attempt.predicates;
-        var d = self.client.login_attempt.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.updated_atLT(.{ .int = now - max_age })});
-        return try d.Exec();
+        return try crud.delete(self.client.login_attempt, .{preds.updated_atLT(.{ .int = now - max_age })});
     }
 
     /// Total user count (dashboard stats).
@@ -613,18 +542,14 @@ pub const UserStore = struct {
         defer tx.deinit();
         {
             const upreds = tx.client.user.predicates;
-            var upd = tx.client.user.Update();
-            defer upd.deinit();
-            try upd.setFields(.{ .password = password_hash, .updated_at = now });
-            _ = try upd.Where(.{upreds.idEQ(.{ .int = id })});
-            if ((try upd.Save()) == 0) return false;
+            if ((try crud.update(tx.client.user, .{ .password = password_hash, .updated_at = now }, .{upreds.idEQ(.{ .int = id })})) == 0) return false;
         }
         {
             const upreds = tx.client.user.predicates;
             var upd = tx.client.user.Update();
             defer upd.deinit();
             _ = try upd.setExprArgs("token_version", "token_version + ?", &.{.{ .int = 1 }});
-            _ = try upd.setFieldValue("updated_at", now);
+            try upd.setFields(.{ .updated_at = now });
             _ = try upd.Where(.{upreds.idEQ(.{ .int = id })});
             if ((try upd.Save()) == 0) return false;
         }
@@ -643,7 +568,7 @@ pub const UserStore = struct {
         var upd = self.client.user.Update();
         defer upd.deinit();
         _ = try upd.setExprArgs("token_version", "token_version + ?", &.{.{ .int = 1 }});
-        _ = try upd.setFieldValue("updated_at", now);
+        try upd.setFields(.{ .updated_at = now });
         _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
         const n = try upd.Save();
         if (n == 0) return error.UserNotFound;
@@ -674,7 +599,7 @@ pub const UserStore = struct {
         _ = try q.Where(.{preds.idEQ(.{ .int = id })});
         _ = q.Select(&.{"token_version"});
         var entity = (try q.First()) orelse return null;
-        defer zent.codegen.deinitEntity(infos, UserInfo, &entity, self.allocator);
+        defer self.client.user.deinitRow(&entity);
         if (self.cache) |c| {
             var vbuf: [32]u8 = undefined;
             if (std.fmt.bufPrint(&vbuf, "{d}", .{entity.token_version})) |val| {

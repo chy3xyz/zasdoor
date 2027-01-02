@@ -437,7 +437,7 @@ pub fn OrgStructApi(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "无效的 Group ID");
                 return;
             };
-            const user_id = ctx.paramInt(i64, "user_id") catch {
+            const user_id = ctx.paramInt(i64, "user_id") catch { // harden: ignore tenant-from-path — 目标成员路径参数而非调用者身份,调用者已由上方 requireAdmin 校验
                 try ctx.sendErrorResponse(400, 400, "无效的用户 ID");
                 return;
             };

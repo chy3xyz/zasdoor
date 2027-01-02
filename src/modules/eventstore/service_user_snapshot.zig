@@ -9,8 +9,6 @@
 //! worker can keep it current.
 
 const std = @import("std");
-const zent = @import("zent");
-const crud = zent.crud_helpers;
 const persist = @import("persistence.zig");
 const service = @import("service.zig");
 
@@ -169,48 +167,27 @@ pub fn project(
     return new_state;
 }
 
-/// Read the snapshot blob from ProjectionState. Returns an owned copy; the
-/// caller must free it.
+/// Read the snapshot blob from ProjectionState. Returns an owned copy on
+/// `allocator`; the caller must free it with `allocator`.
 pub fn getSnapshot(store: *EventStore, allocator: std.mem.Allocator) ![]const u8 {
-    const client = store.client;
-    const preds = client.projection_state.predicates;
-    var row = (try crud.first(client.projection_state, .{preds.nameEQ(.{ .string = projection_name })})) orelse return try allocator.dupe(u8, "{}");
-    defer zent.codegen.deinitEntity(persist.infos, persist.ProjectionStateInfo, &row, allocator);
-    return try allocator.dupe(u8, row.json_blob);
+    if (try store.getProjectionBlob(projection_name, allocator)) |blob| return blob;
+    return allocator.dupe(u8, "{}");
 }
 
 /// Persist (insert or update) a snapshot blob in ProjectionState.
 pub fn saveBlob(store: *EventStore, name: []const u8, blob: []const u8) !void {
-    const allocator = store.allocator;
-    const client = store.client;
-    const preds = client.projection_state.predicates;
-    var existing = try crud.first(client.projection_state, .{preds.nameEQ(.{ .string = name })});
-    if (existing) |*e| {
-        defer zent.codegen.deinitEntity(persist.infos, persist.ProjectionStateInfo, e, allocator);
-        const id = e.id;
-        var u = client.projection_state.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("json_blob", blob);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
-        return;
-    }
-    var b = try client.projection_state.Create();
-    defer b.deinit();
-    _ = try b.setFieldValue("name", name);
-    _ = try b.setFieldValue("json_blob", blob);
-    var row = try b.Save();
-    defer zent.codegen.deinitEntity(persist.infos, persist.ProjectionStateInfo, &row, allocator);
+    return store.upsertProjectionBlob(name, blob);
 }
 
 /// Replay the full event stream to rebuild the current snapshot from scratch.
 /// Only user.* events are folded; the final blob is persisted in
-/// ProjectionState. Caller owns and must free the returned blob.
+/// ProjectionState. Caller owns and must free the returned blob on `allocator`.
 pub fn replayAll(store: *EventStore, allocator: std.mem.Allocator) ![]const u8 {
+    const store_alloc = store.allocator;
     const events = try store.eventsAfter(0, std.math.maxInt(usize));
     defer {
-        for (events) |ev| ev.free(allocator);
-        allocator.free(events);
+        for (events) |ev| ev.free(store_alloc);
+        store_alloc.free(events);
     }
     var state: []const u8 = "{}";
     var owned: ?[]const u8 = null;
@@ -223,7 +200,7 @@ pub fn replayAll(store: *EventStore, allocator: std.mem.Allocator) ![]const u8 {
             state = next;
         }
     }
-    try saveBlob(store, projection_name, state);
+    try store.upsertProjectionBlob(projection_name, state);
     return try allocator.dupe(u8, state);
 }
 

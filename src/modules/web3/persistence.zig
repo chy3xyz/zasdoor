@@ -71,31 +71,29 @@ pub const WalletStore = struct {
     }
 
     pub fn create(self: *WalletStore, tenant_id: i64, chain: []const u8, address: []const u8) !i64 {
-        var b = try self.client.wallet.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("user_id", 0);
-        _ = try b.setFieldValue("chain", chain);
-        _ = try b.setFieldValue("address", address);
-        _ = try b.setFieldValue("verified", false);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, WalletInfo, &row, self.allocator);
+        var row = try crud.create(self.client.wallet, .{
+            .tenant_id = tenant_id,
+            .user_id = 0,
+            .chain = chain,
+            .address = address,
+            .verified = false,
+        });
+        defer self.client.wallet.deinitRow(&row);
         return row.id;
     }
 
     /// Insert a wallet already bound to `user_id` in a single write.
     pub fn createForUser(self: *WalletStore, tenant_id: i64, user_id: i64, chain: []const u8, address: []const u8, now: i64) !WalletRow {
-        var b = try self.client.wallet.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("chain", chain);
-        _ = try b.setFieldValue("address", address);
-        _ = try b.setFieldValue("verified", false);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, WalletInfo, &row, self.allocator);
+        var row = try crud.create(self.client.wallet, .{
+            .tenant_id = tenant_id,
+            .user_id = user_id,
+            .chain = chain,
+            .address = address,
+            .verified = false,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.wallet.deinitRow(&row);
         return self.dup(row);
     }
 
@@ -105,14 +103,14 @@ pub const WalletStore = struct {
         const a_q = preds.addressEQ(.{ .string = address });
         const and_q = zent.sql.And(&c_q, &a_q);
         var e = (try crud.first(self.client.wallet, .{and_q})) orelse return null;
-        defer zent.codegen.deinitEntity(infos, WalletInfo, &e, self.allocator);
+        defer self.client.wallet.deinitRow(&e);
         return try self.dup(e);
     }
 
     pub fn listForUser(self: *WalletStore, user_id: i64) ![]WalletRow {
         const preds = self.client.wallet.predicates;
-        const rows = try crud.all(self.client.wallet, .{preds.user_idEQ(.{ .int = user_id })});
-        defer zent.crud_helpers.deinitRows(infos, WalletInfo, rows, self.allocator);
+        var rows = try crud.all(self.client.wallet, .{preds.user_idEQ(.{ .int = user_id })});
+        defer self.client.wallet.deinitRows(&rows);
         var out = try self.allocator.alloc(WalletRow, rows.items.len);
         var i: usize = 0;
         errdefer {
@@ -128,37 +126,22 @@ pub const WalletStore = struct {
 
     pub fn bindUser(self: *WalletStore, id: i64, user_id: i64, now: i64) !void {
         const preds = self.client.wallet.predicates;
-        var u = self.client.wallet.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("user_id", user_id);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        _ = try crud.update(self.client.wallet, .{ .user_id = user_id, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 
     /// Atomically claim an unbound wallet; returns false if another writer
     /// bound it first.
     pub fn claimUnbound(self: *WalletStore, id: i64, user_id: i64, now: i64) !bool {
         const preds = self.client.wallet.predicates;
-        var u = self.client.wallet.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("user_id", user_id);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{
+        return (try crud.update(self.client.wallet, .{ .user_id = user_id, .updated_at = now }, .{
             preds.idEQ(.{ .int = id }),
             preds.user_idEQ(.{ .int = 0 }),
-        });
-        return (try u.Save()) > 0;
+        })) > 0;
     }
 
     pub fn setVerified(self: *WalletStore, id: i64, verified: bool, now: i64) !void {
         const preds = self.client.wallet.predicates;
-        var u = self.client.wallet.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("verified", verified);
-        _ = try u.setFieldValue("updated_at", now);
-        _ = try u.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try u.Save();
+        _ = try crud.update(self.client.wallet, .{ .verified = verified, .updated_at = now }, .{preds.idEQ(.{ .int = id })});
     }
 
     // ---- SIWE nonce store ----
@@ -186,16 +169,15 @@ pub const WalletStore = struct {
         now: i64,
     ) !i64 {
         _ = now;
-        var b = try self.client.siwe_nonce.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("tenant_id", tenant_id);
-        _ = try b.setFieldValue("nonce", nonce);
-        _ = try b.setFieldValue("domain", domain);
-        _ = try b.setFieldValue("address", address);
-        _ = try b.setFieldValue("expires_at", expires_at);
-        _ = try b.setFieldValue("used", false);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, SiweNonceInfo, &row, self.allocator);
+        var row = try crud.create(self.client.siwe_nonce, .{
+            .tenant_id = tenant_id,
+            .nonce = nonce,
+            .domain = domain,
+            .address = address,
+            .expires_at = expires_at,
+            .used = false,
+        });
+        defer self.client.siwe_nonce.deinitRow(&row);
         return row.id;
     }
 
@@ -219,17 +201,13 @@ pub const WalletStore = struct {
         const raw_row = try crud.first(self.client.siwe_nonce, .{all_q});
         const raw_or_null = raw_row orelse return null;
         var row_copy = raw_or_null;
-        defer zent.codegen.deinitEntity(infos, SiweNonceInfo, &row_copy, self.allocator);
+        defer self.client.siwe_nonce.deinitRow(&row_copy);
         if (row_copy.expires_at > 0 and row_copy.expires_at <= now) return null;
         if (!std.mem.eql(u8, row_copy.domain, domain)) return null;
         if (!std.mem.eql(u8, row_copy.address, address)) return null;
-        var u = self.client.siwe_nonce.Update();
-        defer u.deinit();
-        _ = try u.setFieldValue("used", true);
         const id_q = preds.idEQ(.{ .int = row_copy.id });
         const unused = preds.usedEQ(.{ .bool = false });
-        _ = try u.Where(.{zent.sql.And(&id_q, &unused)});
-        if ((try u.Save()) == 0) return null; // lost the race
+        if ((try crud.update(self.client.siwe_nonce, .{ .used = true }, .{zent.sql.And(&id_q, &unused)})) == 0) return null; // lost the race
         row_copy.used = true;
         return try self.dupNonce(row_copy);
     }

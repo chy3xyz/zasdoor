@@ -1774,4 +1774,5 @@ test {
     _ = @import("tests_sec_wave2.zig");
     _ = @import("tests_user_iam_wave2.zig");
     _ = @import("tests_perf_wave2.zig");
+    _ = @import("tests_store_helpers.zig");
 }

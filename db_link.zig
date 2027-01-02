@@ -176,7 +176,7 @@ pub fn link(mod: *std.Build.Module, b: *std.Build, features: Features) void {
         if (pq.lib) |lib| {
             mod.addLibraryPath(.{ .cwd_relative = lib });
         }
-        mod.linkSystemLibrary("pq", .{});
+        mod.linkSystemLibrary("pq", .{ .use_pkg_config = .no });
     }
 
     if (features.mysql) {
@@ -187,10 +187,10 @@ pub fn link(mod: *std.Build.Module, b: *std.Build, features: Features) void {
         if (mysql.lib) |lib| {
             mod.addLibraryPath(.{ .cwd_relative = lib });
         }
-        mod.linkSystemLibrary("mysqlclient", .{});
+        mod.linkSystemLibrary("mysqlclient", .{ .use_pkg_config = .no });
     }
 
     if (features.sqlite) {
-        mod.linkSystemLibrary("sqlite3", .{});
+        mod.linkSystemLibrary("sqlite3", .{ .use_pkg_config = .no });
     }
 }

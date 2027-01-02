@@ -77,22 +77,21 @@ pub const NotificationStore = struct {
     }
 
     pub fn create(self: *NotificationStore, user_id: i64, title: []const u8, body: []const u8, kind: []const u8, now: i64) !i64 {
-        var b = try self.client.notification.Create();
-        defer b.deinit();
-        _ = try b.setFieldValue("user_id", user_id);
-        _ = try b.setFieldValue("title", title);
-        _ = try b.setFieldValue("body", body);
-        _ = try b.setFieldValue("read", false);
-        _ = try b.setFieldValue("kind", kind);
-        _ = try b.setFieldValue("created_at", now);
-        _ = try b.setFieldValue("updated_at", now);
-        var row = try b.Save();
-        defer zent.codegen.deinitEntity(infos, NotificationInfo, &row, self.allocator);
+        var row = try crud.create(self.client.notification, .{
+            .user_id = user_id,
+            .title = title,
+            .body = body,
+            .read = false,
+            .kind = kind,
+            .created_at = now,
+            .updated_at = now,
+        });
+        defer self.client.notification.deinitRow(&row);
         return row.id;
     }
 
     pub fn listForUser(self: *NotificationStore, user_id: i64, page: usize, page_size: usize, unread_only: bool) !NotificationListResult {
-        // zent v0.29.7:Where 支持动态 []sql.Predicate — 可选谓词交给 paginatedWithOptions。
+        // 可选谓词走动态 slice；created_at + id 双键排序，q.paged 一次查询出 count 与页数据。
         const preds = self.client.notification.predicates;
         var preds_buf: [2]zent.sql.Predicate = undefined;
         var n_preds: usize = 0;
@@ -103,8 +102,12 @@ pub const NotificationStore = struct {
             n_preds += 1;
         }
 
-        var result = try crud.paginatedWithOptions(self.client.notification, preds_buf[0..n_preds], .{ .sort_col = "created_at", .desc = true }, page, page_size);
-        defer result.deinit(infos, NotificationInfo, self.allocator);
+        var q = self.client.notification.Query();
+        defer q.deinit();
+        _ = try q.Where(preds_buf[0..n_preds]);
+        _ = try q.OrderBy(&.{ zent.sql.OrderDesc("created_at"), zent.sql.OrderDesc("id") });
+        var result = try q.paged(page, if (page_size == 0) 10 else page_size);
+        defer result.deinit();
 
         var out = try self.allocator.alloc(NotificationRow, result.items.items.len);
         var n: usize = 0;
@@ -164,40 +167,30 @@ pub const NotificationStore = struct {
 
     pub fn markRead(self: *NotificationStore, id: i64, user_id: i64) !bool {
         const preds = self.client.notification.predicates;
-        var upd = self.client.notification.Update();
-        defer upd.deinit();
-        _ = try upd.setFieldValue("read", true);
-        _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try upd.Where(.{preds.user_idEQ(.{ .int = user_id })});
-        return (try upd.Save()) > 0;
+        return (try crud.update(self.client.notification, .{ .read = true }, .{
+            preds.idEQ(.{ .int = id }),
+            preds.user_idEQ(.{ .int = user_id }),
+        })) > 0;
     }
 
     pub fn markAllRead(self: *NotificationStore, user_id: i64) !void {
         const preds = self.client.notification.predicates;
-        var upd = self.client.notification.Update();
-        defer upd.deinit();
-        _ = try upd.setFieldValue("read", true);
-        _ = try upd.Where(.{preds.user_idEQ(.{ .int = user_id })});
-        _ = try upd.Save();
+        _ = try crud.update(self.client.notification, .{ .read = true }, .{preds.user_idEQ(.{ .int = user_id })});
     }
 
     pub fn delete(self: *NotificationStore, id: i64, user_id: i64) !bool {
         const preds = self.client.notification.predicates;
-        var d = self.client.notification.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.idEQ(.{ .int = id })});
-        _ = try d.Where(.{preds.user_idEQ(.{ .int = user_id })});
-        return (try d.Exec()) > 0;
+        return (try crud.delete(self.client.notification, .{
+            preds.idEQ(.{ .int = id }),
+            preds.user_idEQ(.{ .int = user_id }),
+        })) > 0;
     }
 
     /// Global sweep (cron): remove notifications older than `max_age` seconds.
     pub fn purgeOlderThan(self: *NotificationStore, now: i64, max_age: i64) !usize {
         const preds = self.client.notification.predicates;
         const cutoff = now - max_age;
-        var d = self.client.notification.Delete();
-        defer d.deinit();
-        _ = try d.Where(.{preds.created_atLT(.{ .int = cutoff })});
-        return try d.Exec();
+        return try crud.delete(self.client.notification, .{preds.created_atLT(.{ .int = cutoff })});
     }
     /// Total notification count (dashboard stats).
     pub fn countAll(self: *NotificationStore) !i64 {
